@@ -46,10 +46,15 @@ import hbond_core as hc
 RANK_CHOICES = {"F&I only": "fi", "GRG only": "grg", "GRG + F&I (mean)": "both"}
 CHECK, UNCHECK, LOCKED = "☑", "☐", "■"
 TAB_DISORDER, TAB_SCHEMES, TAB_REFINE, TAB_SUBS, TAB_DETAILS, TAB_TABLE, TAB_FINAL = 2, 3, 4, 5, 8, 9, 10
+TAB_STORED = 11
 SUB_SRC_SCHEME = "Schemes tab: selected scheme"
 SUB_SRC_FINAL = "Finalize: current selection"
 SUB_SRC_CMP = "Refinement: "
-APP_VERSION = "1.3"                       # must match the GitHub release tag (V1.3) of this build
+SUB_SRC_STORED = "Stored subschemes "
+CMP_SRC_SCHEME = "the scheme selected on the Schemes tab"
+CMP_SRC_ENTRY = "the entry selected in the list below"
+SCORE_COLS = ("total", "bvf", "bvg", "geom", "hh")   # sortable columns where higher = better (first click: best first)
+APP_VERSION = "1.5"                       # must match the GitHub release tag (V1.5) of this build
 GITHUB_REPO = "sigogglinite/HydroGEN"     # Update downloads the latest release's HydroGEN.zip from here
 UPDATE_ZIP = "HydroGEN.zip"               # release asset: the zipped program folder made by build_exe.ps1
 APP_TITLE = "HydroGEN %s - A program for bond valence and H-bond analysis" % APP_VERSION
@@ -311,6 +316,159 @@ def accent_button(parent, text, command, font=None):
                      cursor="hand2", font=font)
 
 
+class Tooltip:
+    """Short explanation shown when the mouse rests on a widget (after a moment); hidden on leave / click."""
+
+    def __init__(self, widget, text, delay=450):
+        self.widget, self.text, self.delay = widget, text, delay
+        self.tip, self.job = None, None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _e=None):
+        self._cancel()
+        self.job = self.widget.after(self.delay, self._show)
+
+    def _cancel(self):
+        if self.job is not None:
+            try:
+                self.widget.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+
+    def _show(self):
+        self.job = None
+        if self.tip is not None or not self.text:
+            return
+        try:
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        except tk.TclError:
+            return
+        self.tip = tw = tk.Toplevel(self.widget)
+        tw.wm_overrideredirect(True)
+        tw.wm_geometry("+%d+%d" % (x, y))
+        try:
+            tw.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        tk.Label(tw, text=self.text, justify="left", wraplength=420, background="#fffbe6", foreground="#111111",
+                 relief="solid", borderwidth=1, padx=6, pady=4, font=("Segoe UI", 9)).pack()
+
+    def _hide(self, _e=None):
+        self._cancel()
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except tk.TclError:
+                pass
+            self.tip = None
+
+
+def add_tip(text, *widgets):
+    for w in widgets:
+        if w is not None and text:
+            Tooltip(w, text)
+
+
+# plain-language explanations of the settings (hover over a label or its box)
+PARAM_HELP = {
+    "sum_cutoff": "Bond valences at least this large (vu) count in a site's bond-valence sum. Weaker contacts "
+                  "are left out of the sums.",
+    "list_cutoff": "Contacts with at least this bond valence (vu) are listed in the bond tables. Those below "
+                   "'Sum s ≥' are shown but not summed.",
+    "env_radius": "How far (Å) around each site neighbours are collected for the bond lists, environments and "
+                  "the H-bond search.",
+    "min_bond_length": "Contacts to non-H atoms shorter than this (Å) are ignored - typically split-site "
+                       "artefacts, not real bonds.",
+    "water_max": "An O whose bond-valence sum WITHOUT H is below this (vu) is classed as water (2 H).",
+    "hydroxyl_max": "An O with a sum without H from 'Water if <' up to this value (vu) is classed as hydroxyl "
+                    "(1 H). Higher sums are acceptors. Partial hydroxyl is only set by hand (right-click a class).",
+    "da_min": "Shortest donor···acceptor distance (Å) considered for an H-bond.",
+    "da_max": "Longest donor···acceptor distance (Å) considered for an H-bond.",
+    "cone_angle": "Full opening angle (°) of the forbidden cone pointing from the donor towards each bonded "
+                  "cation: an H-bond in that cone would put the H next to the cation.",
+    "adc_pass_angle": "A candidate acceptor fails outright if any acceptor–donor–cation angle is at or below "
+                      "this (°).",
+    "dh_length": "D–H distance (Å) used to calculate the GRG bond valences of hypothetical H (a neutron-like "
+                 "length).",
+    "geom_dh_length": "D–H distance (Å) at which hypothetical H are PLACED (positions, H···H checks, tables, "
+                      "CIF). 0.82 Å matches X-ray H positions (cf. DFIX 0.82).",
+    "hdh_angle": "H–D–H angle (°) used to place the two H of a water.",
+    "adc_soft_angle": "Below this acceptor–donor–cation angle (°) a mild penalty starts.",
+    "adc_soft_w": "Mild penalty per degree below the soft A–D–C angle.",
+    "adc_hard_angle": "Below this A–D–C angle (°) an extra penalty grows with the square of the degrees below.",
+    "adc_hard_w": "Size of that extra penalty, per degree squared, below the hard A–D–C angle.",
+    "acc_cone_factor": "Size of a water acceptor's cone (base diameter = this × the H···H distance of that "
+                       "water). An H-bond arriving inside it, i.e. between the water's own H, is penalised.",
+    "adc_min_occ": "Cation positions occupied less than this do not block H directions (A–D–C tests).",
+    "pair_min_angle": "Acceptor1–donor–acceptor2 angle (°) of a water at or above which there is no penalty.",
+    "pair_hard_angle": "A1–D–A2 angle (°) where the narrow-angle penalty reaches 'pen. at limit'. Below it the "
+                       "large 'pen. beyond' applies.",
+    "pair_max_angle": "A1–D–A2 angle (°) at or below which there is no wide-angle penalty.",
+    "pair_max_hard": "A1–D–A2 angle (°) where the wide-angle penalty reaches 'pen. at limit'. Above it the "
+                     "large 'pen. beyond' applies.",
+    "pair_soft_penalty": "Penalty at the hard A1–D–A2 limits (reached smoothly from the no-penalty angles).",
+    "pair_angle_penalty": "Penalty beyond the hard A1–D–A2 limits (grows further every 10°).",
+    "bv_scale": "Bond-valence misfit scale (vu): a site outside its target band costs (misfit / scale) ^ power.",
+    "bv_power": "Power of the bond-valence misfit cost (higher = small misfits cheap, large ones very costly).",
+    "donor_band": "Target band (± vu) of the F&I sum for water (0) and hydroxyl (1): no BV cost inside it.",
+    "group_band": "Wider target band (± vu) for NH4+, NH3 and H3O+, whose X–H valences are less certain.",
+    "donor_minor": "Zone (vu) just outside the band that only costs a small penalty.",
+    "minor_penalty": "Size of that small penalty (reached at band + minor zone).",
+    "w_bv": "Weight of the bond-valence score in the total score (high: the BV balance dominates).",
+    "score_base": "Every total score starts here; one major (-1000) violation makes it negative.",
+    "hh_red": "H···H between different donors shorter than this (Å) is a red flag (harsh penalty).",
+    "hh_red_penalty": "Penalty at the red H···H limit (grows further below it).",
+    "hh_mod": "H···H shorter than this (Å) starts a sliding penalty (moderate flag).",
+    "hh_mod_penalty": "Size of the sliding H···H penalty when it reaches the red limit.",
+    "hh_severe": "Schemes with an inferred H···H shorter than this (Å) are physically impossible and hidden "
+                 "(unless 'Show impossible configurations' is ticked).",
+    "h_flex": "Optional allowance (Å) per hypothetical H: the H···H PENALTY uses distance + this (flags and "
+              "impossibility always use the real distance).",
+    "dh_range": "GRG: each D–H may lengthen or shorten by up to this (Å) to best balance the bond valences.",
+    "dh_step": "Step (Å) of that D–H search.",
+    "max_options": "Best options (ways to place a donor's missing H) kept per donor for the scheme search.",
+    "exhaustive_limit": "Every combination of options is tried when there are at most this many; above it a "
+                        "beam search is used.",
+    "beam_width": "Partial schemes kept at each step of the beam search (larger = slower, more thorough).",
+    "keep_schemes": "Number of best schemes kept and listed.",
+    "fi_d0": "Ferraris & Ivaldi (1988) H-bond valence, s = (D···A / d0)^-n + c: the d0 parameter (Å).",
+    "fi_n": "Ferraris & Ivaldi exponent n.",
+    "fi_c": "Ferraris & Ivaldi constant c (vu).",
+    "loc_max_ha": "Located H (in the CIF): the longest H···A distance (Å) listed as an H-bond.",
+    "loc_max_da": "Located H: the longest D···A distance (Å) listed as an H-bond.",
+    "loc_min_angle": "Located H: the smallest D–H···A angle (°) listed as an H-bond.",
+    "loc_max_dh": "Located H: the farthest a donor can be (Å) and still count as the H's parent.",
+    "loc_donors": "Elements that can be donors for the located H-bond table (space-separated).",
+    "loc_acceptors": "Elements that can be acceptors for the located H-bond table (space-separated).",
+    "split_dist": "Two partly occupied sites closer than this (Å), with occupancies adding up to ≤ 1, cannot be "
+                  "present together (split positions).",
+    "group_dist": "Sites in different CIF disorder groups (PART) of one assembly within this distance (Å) "
+                  "cannot be present together.",
+    "h_min_cation": "A hypothetical H closer than this (Å) to a cation is impossible.",
+    "h_min_anion": "A hypothetical H closer than this (Å) to an anion other than its own donor is impossible.",
+    "flip_penalty": "Penalty per located H that must point away from a disordered (absent) acceptor.",
+    "dis_conflict_penalty": "Penalty for a short H···H between two disordered donors that may never be present "
+                            "together - a donor conflict, not a geometry problem.",
+    "grg_norm_located": "GRG valences of LOCATED H use the GRG D–H length along their D–H direction (X-ray D–H "
+                        "≈ 0.8 Å would otherwise give O–H valences far above 1).",
+    "occ_weight": "Each anion's bond-valence cost is multiplied by its site occupancy (sites with low occupancy "
+                  "count less).",
+    "norm_donors": "Scores are divided by the number of donors (their occupancies), so large structures and "
+                   "subschemes compare with small ones.",
+    "nh4_gr": "NH4+ is bonded as a whole to its anions with the García-Rodríguez et al. (2000) parameters; its H "
+              "only set the geometry.",
+    "rank_by": "Which H-bond valences rank the schemes: Ferraris & Ivaldi, GRG, or the mean of both.",
+    "show_severe": "Also list schemes with physically impossible H···H contacts (normally hidden).",
+    "ignore_located": "Treat the H atoms in the CIF as absent and predict every H.",
+    "dis_mode": "How disordered water / hydroxyl sites are treated: as donors, as acceptors only, or excluded "
+                "from the H-bond search.",
+}
+
+
 class ScrolledTree(ttk.Frame):
     """Treeview + scrollbars. columns: list of (key, heading, width, anchor)."""
     instances = []
@@ -338,6 +496,41 @@ class ScrolledTree(ttk.Frame):
 
     def clear(self):
         self.tree.delete(*self.tree.get_children())
+
+    # ---- click a column heading to sort by it (again: reverse); the order is kept when the table is refilled
+    _NUM = re.compile(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+    def make_sortable(self, desc_first=()):
+        """Headings become sort buttons. Columns in desc_first sort high-to-low on the first click (scores:
+        best first); the others low-to-high. Empty cells always go last."""
+        self._sort, self._desc_first = None, set(desc_first)
+        self._heads = {k: self.tree.heading(k, "text") for k in self.tree["columns"]}
+        for k in self.tree["columns"]:
+            self.tree.heading(k, command=lambda k=k: self.sort_by(k))
+
+    def sort_by(self, key):
+        cur = getattr(self, "_sort", None)
+        self._sort = (key, (not cur[1]) if cur and cur[0] == key else key in self._desc_first)
+        self.resort()
+
+    def _cell_key(self, text):
+        t = str(text).replace("−", "-").replace("×", "")
+        m = self._NUM.search(t)
+        return (0, float(m.group()), t.lower()) if m and t.strip()[:1] in "-+.0123456789" else (1, 0.0, t.lower())
+
+    def resort(self):
+        if not getattr(self, "_sort", None):
+            return
+        key, rev = self._sort
+        rows = list(self.tree.get_children(""))
+        filled = [i for i in rows if str(self.tree.set(i, key)).strip() not in ("", "-")]
+        fs = set(filled)
+        blank = [i for i in rows if i not in fs]
+        filled.sort(key=lambda i: self._cell_key(self.tree.set(i, key)), reverse=rev)
+        for n, iid in enumerate(filled + blank):
+            self.tree.move(iid, "", n)
+        for k, txt in self._heads.items():
+            self.tree.heading(k, text=txt + ((" ▼" if rev else " ▲") if k == key else ""))
 
 
 class BVTable(ScrolledTree):
@@ -638,7 +831,8 @@ class SchemeBuilder:
         if any(c["name"] == name for c in self.app.cmp):
             name += " (%d)" % self.n_made
         self.app._add_cmp(name, hs, ev, info, tag=("red",) if ev["red"] else (("mod",) if ev["mod"] else ()))
-        self.app.ref_status.set("Added '%s' from the scheme builder." % name)
+        self.app._ref_source(CMP_SRC_ENTRY)          # 'Refine' now refines this entry, not the original scheme
+        self.app.ref_status.set("Added '%s' from the scheme builder (selected: 'Refine' refines it)." % name)
         self.app.nb.select(TAB_REFINE)
 
     def to_finalize(self):
@@ -670,6 +864,8 @@ class HBondApp:
         self.valence_overrides = {}  # structure title -> {site index: {'v': n} | {'avg': q} | {'mix': ...}}
         self.role_overrides = {}     # structure title -> {site index: 'normal' | 'acceptor' | 'exclude'}
         self.role_reason = {}        # structure title -> {site index: why the role was set}
+        self.occ_overrides = {}      # structure title -> {site index: occupancy used instead of the CIF's}
+        self.stored = []             # stored schemes (Stored schemes tab), kept across analyses
         self.params = None
         self._worker = None
         self._result = None
@@ -682,6 +878,9 @@ class HBondApp:
         self.cmp = []                # comparison entries: {"name", "hs", "ev", "info"}
         self._bg_thread = None
         self.subs = None             # subschemes found (see find_subschemes)
+        self.sub_store = []          # every set of subschemes found this session: {"title", "label", "subs"}
+                                     # (re-opened from the Source menu; saved in analysis files; cleared with
+                                     # a new CIF)
         self.sub_rows = []           # displayed rows: (group index, member index or None)
         self._sub_thread = None
         self._cache = {}             # structure title -> snapshot of its analysis state (switch back / save)
@@ -729,21 +928,34 @@ class HBondApp:
         self._show_settings(self._settings_open)
         self._pending = []
         self.run_btn = accent_button(arow, "  Run analysis  ", self.run, self.bold)
-        self.run_btn.configure(state="disabled")
+        self._set_run_state("disabled")
         self.run_btn.pack(side="left")
+        add_tip("Bond valence, D/A classes, H-bond candidates AND the scheme search (can take long for complex "
+                "structures). Hand-made changes (classes, bonds, valences, roles, occupancies) are kept.",
+                self.run_btn)
+        self.bvonly_btn = ttk.Button(arow, text="Only BV", command=lambda: self.run(bv_only=True), state="disabled")
+        self.bvonly_btn.pack(side="left", padx=(4, 0))
+        add_tip("Only the bond-valence step: sums, D/A classes, roles and H-bond candidates - no scheme search. "
+                "Quick for trying adjustments on complex structures; the BV table shows the sums without inferred H. "
+                "Press 'Run analysis' when ready to search schemes (your adjustments are kept).", self.bvonly_btn)
         self.export_btn = ttk.Button(arow, text="Export CSV...", command=self.export, state="disabled")
         self.export_btn.pack(side="left", padx=6)
         ttk.Button(arow, text="Build scheme...", command=self.open_builder).pack(side="left")
         self.show_severe = tk.BooleanVar(value=False)
         self.ignore_loc = tk.BooleanVar(value=False)
-        ttk.Checkbutton(arow, text="Show impossible configurations", variable=self.show_severe,
-                        command=self.rerun_if_done).pack(side="left", padx=(12, 4))
-        ttk.Checkbutton(arow, text="Ignore located H", variable=self.ignore_loc,
-                        command=self.rerun_if_done).pack(side="left", padx=4)
-        ttk.Label(arow, text="Disordered water/OH:").pack(side="left", padx=(12, 3))
+        cb_ = ttk.Checkbutton(arow, text="Show impossible configurations", variable=self.show_severe,
+                              command=self.rerun_if_done)
+        cb_.pack(side="left", padx=(12, 4))
+        add_tip(PARAM_HELP["show_severe"], cb_)
+        cb_ = ttk.Checkbutton(arow, text="Ignore located H", variable=self.ignore_loc, command=self.rerun_if_done)
+        cb_.pack(side="left", padx=4)
+        add_tip(PARAM_HELP["ignore_located"], cb_)
+        lw = ttk.Label(arow, text="Disordered water/OH:")
+        lw.pack(side="left", padx=(12, 3))
         self.dis_mode = tk.StringVar(value="donors")
         cb = ttk.Combobox(arow, textvariable=self.dis_mode, values=list(DIS_MODES), state="readonly", width=14)
         cb.pack(side="left")
+        add_tip(PARAM_HELP["dis_mode"], lw, cb)
         cb.bind("<<ComboboxSelected>>", lambda e: self.rerun_if_done())
         self.hf_btn = ttk.Button(arow, text="Re-evaluate without hard-fail donors", command=self.drop_hard_fails,
                                  state="disabled")
@@ -765,6 +977,8 @@ class HBondApp:
         self._build_details_tab()
         self._build_table_tab()
         self._build_finalize_tab()
+        self._build_stored_tab()
+        self._build_store_menus()
 
         try:
             self.params = hc.BVParams()
@@ -790,7 +1004,8 @@ class HBondApp:
         fm.add_command(label="Load inputs...", command=self.load_inputs)
         fm.add_command(label="Save inputs...", command=self.save_inputs)
         fm.add_command(label="Restore default inputs", command=self.restore_defaults)
-        fm.add_command(label="Clear manual overrides (classes, roles, bonds)", command=self.clear_overrides)
+        fm.add_command(label="Clear manual overrides (classes, valences, occupancies, roles, bonds)",
+                       command=self.clear_overrides)
         fm.add_separator()
         fm.add_command(label="Export CSV...", command=self.export)
         fm.add_separator()
@@ -1056,7 +1271,7 @@ class HBondApp:
             self.root.option_add("*TCombobox*Listbox.foreground", "black")
             self.root.configure(background="SystemButtonFace")
             text_bg, text_fg, tag_fg = "#f6f6f6", "#111111", ""
-        for t in (self.bv_notes, self.table_text, self.det_text):
+        for t in (self.bv_notes, self.table_text, self.det_text, self.stored_recipe, self.stored_note):
             t.configure(background=text_bg, foreground=text_fg, insertbackground=text_fg)
         self.fin_hc.configure(background=self.root.cget("background"))
         self.status_lbl.configure(foreground="#e5e7eb" if dark else "#1f2937")
@@ -1064,7 +1279,7 @@ class HBondApp:
         self._plain_fg = "#e5e7eb" if dark else "#1f2937"
         if self.st is not None:
             self.refresh_finalize()
-        for lbl in (self.sch_flag, self.cmp_flag, self.fin_flag, self.sub_flag):
+        for lbl in (self.sch_flag, self.cmp_flag, self.fin_flag, self.sub_flag, self.stored_flag):
             if not lbl.cget("text"):
                 lbl.configure(background=self.root.cget("background"))
         def alive(w):
@@ -1099,8 +1314,8 @@ class HBondApp:
                   "refine_hdh_deg": self.ref_hdh, "refine_w_sym": self.ref_wsym, "refine_auto_pick": self.ref_auto,
                   "refine_dh": self.ref_dh, "refine_dh_range": self.ref_dhr, "refine_dh_weight": self.ref_dhw,
                   "grg_norm_located": self.grg_norm, "consolidate_schemes": self.consol_var,
-                  "occ_weight": self.occ_w, "mix_balance": self.mix_bal, "nh4_gr": self.nh4_gr,
-                  "angle_radius": self.angle_radius})
+                  "occ_weight": self.occ_w, "norm_donors": self.norm_d, "mix_balance": self.mix_bal,
+                  "nh4_gr": self.nh4_gr, "angle_radius": self.angle_radius})
         return d
 
     def default_inputs(self):
@@ -1114,7 +1329,8 @@ class HBondApp:
                   "refine_w_sym": s.refine_w_sym, "refine_auto_pick": s.refine_auto_pick,
                   "refine_dh": s.refine_dh, "refine_dh_range": s.refine_dh_range,
                   "refine_dh_weight": s.refine_dh_weight, "grg_norm_located": s.grg_norm_located,
-                  "consolidate_schemes": True, "occ_weight": s.occ_weight, "mix_balance": s.mix_balance, "nh4_gr": s.nh4_gr,
+                  "consolidate_schemes": True, "occ_weight": s.occ_weight, "norm_donors": s.norm_donors,
+                  "mix_balance": s.mix_balance, "nh4_gr": s.nh4_gr,
                   "angle_radius": "3.0"})
         return d
 
@@ -1146,13 +1362,13 @@ class HBondApp:
     def clear_overrides(self):
         if self.st is None and not self.structures:
             return
-        if not messagebox.askyesno(APP_NAME, "Remove all hand-set classes, valences, H-bond roles and bond overrides "
-                                             "for every loaded structure?"):
+        if not messagebox.askyesno(APP_NAME, "Remove all hand-set classes, valences, occupancies, H-bond roles and "
+                                             "bond overrides for every loaded structure?"):
             return
         self.overrides, self.class_overrides, self.role_overrides, self.role_reason = {}, {}, {}, {}
-        self.valence_overrides = {}
+        self.valence_overrides, self.occ_overrides = {}, {}
         if self.st is not None:
-            self._mark_pending("all manual classes, valences, roles and bond overrides removed")
+            self._mark_pending("all manual classes, valences, occupancies, roles and bond overrides removed")
 
     def save_inputs(self):
         path = filedialog.asksaveasfilename(title="Save inputs", defaultextension=".txt",
@@ -1266,10 +1482,12 @@ class HBondApp:
                                       for t, ov in tkey(self.valence_overrides).items()},
                 "role_overrides": {t: {str(i): r for i, r in ov.items()} for t, ov in tkey(self.role_overrides).items()},
                 "role_reason": {t: {str(i): r for i, r in ov.items()} for t, ov in tkey(self.role_reason).items()},
+                "occ_overrides": {t: {str(i): v for i, v in ov.items()} for t, ov in tkey(self.occ_overrides).items()},
                 "ran": self.st is not None,
                 "optimized": [{"file": os.path.basename(x.source), "name": x.name, "note": getattr(x, "opt_note", ""),
                                "coords": {lab: list(new) for lab, (_old, new) in x.optimized.items()}}
-                              for x in self.structures if getattr(x, "optimized", None)]}
+                              for x in self.structures if getattr(x, "optimized", None)
+                              and getattr(x, "partial_base", None) is None]}
         if self.st is not None:
             data["finalize"] = {"title": self.st.title,
                                 "checked": [self._hspec(h) for _i, h in sorted(self._fin_effective().items())]}
@@ -1283,7 +1501,8 @@ class HBondApp:
             self._snapshot_current()
             snaps = {}
             for t, sn in self._cache.items():
-                if not any(x is sn["payload"][0] for x in self.structures):
+                st_ = sn["payload"][0]
+                if not any(x is st_ or x is getattr(st_, "_occ_base", None) for x in self.structures):
                     continue
                 sn = dict(sn)
                 if sn.get("subs"):                       # subscheme analyses are re-created when needed
@@ -1292,9 +1511,21 @@ class HBondApp:
                                       for g in subs["groups"]]
                     sn["subs"] = subs
                 snaps[t] = sn
-            extra = [x for x in self.structures if getattr(x, "sub_parent", None) is not None]
+            extra = [x for x in self.structures if getattr(x, "sub_parent", None) is not None
+                     or getattr(x, "partial_base", None) is not None]
+            titles = {x.title for x in self.structures}
+            sub_store = []
+            for e in self.sub_store:                     # (analyses of the subschemes re-created when needed)
+                if e["title"] not in titles:
+                    continue
+                subs = dict(e["subs"])
+                subs["groups"] = [{k: v for k, v in g.items() if k not in ("eval", "member_eval")}
+                                  for g in subs["groups"]]
+                sub_store.append({"title": e["title"], "label": e["label"], "subs": subs, "id": e["id"],
+                                  "filters": e.get("filters", (False, False))})
             data["state"] = dump_state({"version": STATE_VERSION, "snapshots": snaps, "extra": extra,
-                                        "order": [x.title for x in self.structures]})
+                                        "order": [x.title for x in self.structures], "stored": self.stored,
+                                        "sub_store": sub_store})
         except Exception as e:  # noqa: BLE001
             data.pop("state", None)
             messagebox.showwarning(APP_NAME, "The results could not be stored (they will be recalculated when "
@@ -1359,8 +1590,8 @@ class HBondApp:
                 by_title = {x.title: k for k, x in enumerate(structures)}
                 for t, sn in snaps.items():            # the saved structure objects carry the results
                     st_ = sn["payload"][0]
-                    if t in by_title:
-                        structures[by_title[t]] = st_
+                    if t in by_title:                  # (the structure as loaded, not a copy with set occupancies)
+                        structures[by_title[t]] = getattr(st_, "_occ_base", None) or st_
                 for x in state.get("extra", []):
                     if x.title not in by_title:
                         structures.append(x)
@@ -1368,6 +1599,14 @@ class HBondApp:
                 order = state.get("order") or []
                 structures.sort(key=lambda x: order.index(x.title) if x.title in order else len(order))
                 self._cache = {t: sn for t, sn in snaps.items()}
+                self.stored = list(state.get("stored") or [])
+                self.sub_store = list(state.get("sub_store") or [])
+                # the subscheme set shown for a structure is the stored entry with the same id
+                for sn in self._cache.values():
+                    sid = (sn.get("subs") or {}).get("store_id")
+                    hit = next((e for e in self.sub_store if e.get("id") == sid), None) if sid else None
+                    if hit is not None:
+                        sn["subs"] = hit["subs"]
             except Exception as e:  # noqa: BLE001
                 state = None
                 self._cache = {}
@@ -1387,10 +1626,15 @@ class HBondApp:
         self.valence_overrides = ikeys(data.get("valence_overrides", {}))
         self.role_overrides = ikeys(data.get("role_overrides", {}))
         self.role_reason = ikeys(data.get("role_reason", {}))
+        self.occ_overrides = ikeys(data.get("occ_overrides", {}))
+        if state is None:
+            self.stored = []
+            self.sub_store = []
+        self._fill_stored()
         self.project_path = path
         self.root.title("%s  [%s]" % (APP_TITLE, os.path.basename(path)))
         self.on_structure_change()
-        self.run_btn.configure(state="normal" if self.params else "disabled")
+        self._set_run_state("normal" if self.params else "disabled")
         if notes:
             messagebox.showwarning(APP_NAME, "\n".join(notes))
         if state is not None and self.st is not None and self.st.title == self.struct_var.get():
@@ -1465,31 +1709,49 @@ class HBondApp:
             ttk.Label(sf, text=title, font=self.bold).grid(row=r, column=0, sticky="w")
             for k, (lab, key) in enumerate(fields):
                 self.var_labels[key] = "%s: %s" % (title, lab)
-                ttk.Label(sf, text=lab).grid(row=r, column=1 + 2 * k, sticky="e", padx=(8, 3), pady=1)
+                lw = ttk.Label(sf, text=lab)
+                lw.grid(row=r, column=1 + 2 * k, sticky="e", padx=(8, 3), pady=1)
                 var = tk.StringVar(value=str(getattr(d, key)))
                 w = 9 if key in ("exhaustive_limit", "pair_angle_penalty", "hh_red_penalty") else 6
-                ttk.Entry(sf, textvariable=var, width=w).grid(row=r, column=2 + 2 * k, sticky="w")
+                ew = ttk.Entry(sf, textvariable=var, width=w)
+                ew.grid(row=r, column=2 + 2 * k, sticky="w")
+                add_tip(PARAM_HELP.get(key, "") + "  (default %s)" % getattr(d, key) if key in PARAM_HELP else "",
+                        lw, ew)
                 self.vars[key] = var
         row_of = {title: r for r, (title, _f) in enumerate(rows)}
         self.grg_norm = tk.BooleanVar(value=d.grg_norm_located)
-        ttk.Checkbutton(sf, text="GRG: located H at D–H (GRG)", variable=self.grg_norm).grid(
-            row=row_of["GRG & search"], column=13, columnspan=4, sticky="w", padx=(10, 0))
+        cb_ = ttk.Checkbutton(sf, text="GRG: located H at D–H (GRG)", variable=self.grg_norm)
+        cb_.grid(row=row_of["GRG & search"], column=13, columnspan=4, sticky="w", padx=(10, 0))
+        add_tip(PARAM_HELP["grg_norm_located"], cb_)
         self.occ_w = tk.BooleanVar(value=d.occ_weight)
-        ttk.Checkbutton(sf, text="Weight by occupancy", variable=self.occ_w).grid(
-            row=row_of["BV scoring"], column=15, columnspan=3, sticky="w", padx=(10, 0))
+        cb_ = ttk.Checkbutton(sf, text="Weight by occupancy", variable=self.occ_w)
+        cb_.grid(row=row_of["BV scoring"], column=15, columnspan=3, sticky="w", padx=(10, 0))
+        add_tip(PARAM_HELP["occ_weight"], cb_)
+        self.norm_d = tk.BooleanVar(value=d.norm_donors)
+        cb_ = ttk.Checkbutton(sf, text="Scores per donor", variable=self.norm_d)
+        cb_.grid(row=row_of["BV scoring"], column=18, columnspan=3, sticky="w", padx=(6, 0))
+        add_tip(PARAM_HELP["norm_donors"], cb_)
+        self.var_labels["norm_donors"] = "BV scoring: Scores per donor"
+        self.var_labels["occ_weight"] = "BV scoring: Weight by occupancy"
         self.nh4_gr = tk.BooleanVar(value=d.nh4_gr)
-        ttk.Checkbutton(sf, text="NH4+ bonds: García-Rodríguez 2000", variable=self.nh4_gr).grid(
-            row=row_of["Bond valence"], column=13, columnspan=4, sticky="w", padx=(10, 0))
-        ttk.Label(sf, text="Rank by").grid(row=row_of["F&I"], column=7, sticky="e", padx=(8, 3))
+        cb_ = ttk.Checkbutton(sf, text="NH4+ bonds: García-Rodríguez 2000", variable=self.nh4_gr)
+        cb_.grid(row=row_of["Bond valence"], column=13, columnspan=4, sticky="w", padx=(10, 0))
+        add_tip(PARAM_HELP["nh4_gr"], cb_)
+        lw = ttk.Label(sf, text="Rank by")
+        lw.grid(row=row_of["F&I"], column=7, sticky="e", padx=(8, 3))
         self.rank_var = tk.StringVar(value="F&I only")
-        ttk.Combobox(sf, textvariable=self.rank_var, values=list(RANK_CHOICES), state="readonly",
-                     width=16).grid(row=row_of["F&I"], column=8, columnspan=3, sticky="w")
+        cb_ = ttk.Combobox(sf, textvariable=self.rank_var, values=list(RANK_CHOICES), state="readonly", width=16)
+        cb_.grid(row=row_of["F&I"], column=8, columnspan=3, sticky="w")
+        add_tip(PARAM_HELP["rank_by"], lw, cb_)
         for k, (lab, key, val) in enumerate((("Donors (tab)", "loc_donors", "N O"),
                                              ("Acceptors (tab)", "loc_acceptors", "N O F Cl S"))):
             self.var_labels[key] = "Located H: " + lab
-            ttk.Label(sf, text=lab).grid(row=row_of["Located H"], column=9 + 2 * k, sticky="e", padx=(8, 3))
+            lw = ttk.Label(sf, text=lab)
+            lw.grid(row=row_of["Located H"], column=9 + 2 * k, sticky="e", padx=(8, 3))
             var = tk.StringVar(value=val)
-            ttk.Entry(sf, textvariable=var, width=10).grid(row=row_of["Located H"], column=10 + 2 * k, sticky="w")
+            ew = ttk.Entry(sf, textvariable=var, width=10)
+            ew.grid(row=row_of["Located H"], column=10 + 2 * k, sticky="w")
+            add_tip(PARAM_HELP[key], lw, ew)
             self.vars[key] = var
 
     def _show_settings(self, show):
@@ -1519,8 +1781,12 @@ class HBondApp:
         s.rank_by = RANK_CHOICES.get(self.rank_var.get(), "fi")
         s.show_severe = bool(self.show_severe.get())
         s.ignore_located = bool(self.ignore_loc.get())
+        cur = self.current_structure() if hasattr(self, "struct_var") else None
+        if cur is not None and getattr(cur, "partial_base", None) is not None:
+            s.ignore_located = False             # a partial structure's located H are the kept part of the scheme
         s.grg_norm_located = bool(self.grg_norm.get())
         s.occ_weight = bool(self.occ_w.get())
+        s.norm_donors = bool(self.norm_d.get())
         s.mix_balance = bool(self.mix_bal.get())
         s.nh4_gr = bool(self.nh4_gr.get())
         s.disorder_mode = DIS_MODES.get(self.dis_mode.get(), "donor")
@@ -1581,6 +1847,7 @@ class HBondApp:
         self.sites.tree.bind("<<TreeviewSelect>>", lambda e: self.show_bonds())
         self.sites.tree.bind("<Button-3>", self.class_menu)
         self.sites.tree.tag_configure("manual", foreground="#b45309")
+        self.sites.tree.tag_configure("absent", foreground="#9ca3af")
         for tag, colour in (("water", "#dbeafe"), ("hydroxyl", "#dcfce7"), ("probable", "#fef9c3"),
                             ("possible", "#ffedd5")):
             self.sites.tree.tag_configure(tag, background=colour)
@@ -1663,28 +1930,31 @@ class HBondApp:
             self.grp.tree.insert("", "end", text="No mutually exclusive positions found.")
         rov = self.role_overrides.get(st.title, {})
         why = self.role_reason.get(st.title, {})
-        sites = set(bv.hrole) | set(res.hard_fail) | {i for i in bv.disordered if bv.cls[i] in hc.DONOR_CLASSES}
+        hard_fail = res.hard_fail if res is not None else {}     # (none known after 'Only BV')
+        sites = set(bv.hrole) | set(hard_fail) | {i for i in bv.disordered if bv.cls[i] in hc.DONOR_CLASSES}
         for i in sorted(sites):
             r = bv.hrole.get(i, "normal")
-            if i in res.hard_fail:
-                reason = "HARD FAIL: " + res.hard_fail[i]
+            if i in hard_fail:
+                reason = "HARD FAIL: " + hard_fail[i]
             elif i in rov:
                 reason = why.get(i, "set by hand")
             elif r != "normal":
                 reason = "'Disordered water/OH' = %s" % self.dis_mode.get()
             else:
                 reason = "disordered; treated as a donor"
-            self.roles.tree.insert("", "end", iid=str(i), tags=("fail",) if i in res.hard_fail else (), values=(
+            self.roles.tree.insert("", "end", iid=str(i), tags=("fail",) if i in hard_fail else (), values=(
                 st.atoms[i].label, _fmt(st.atoms[i].occ), bv.cls[i], "yes" if i in bv.disordered else "",
                 ROLE_TEXT[r], reason))
         notes = []
-        if res.hard_fail:
+        if hard_fail:
             notes.append("Hard fails: %s. 'Re-evaluate without hard-fail donors' makes them acceptor-only and "
-                         "runs again." % ", ".join(st.atoms[i].label for i in res.hard_fail))
+                         "runs again." % ", ".join(st.atoms[i].label for i in hard_fail))
         if bv.h_excluded > 0.005:
             notes.append("%.2f H per cell belong to acceptor-only / excluded sites and are not placed." % bv.h_excluded)
+        if res is None:
+            notes.append("Only the bond-valence step has run: hard fails are known after 'Run analysis'.")
         self.dis_note.set("  ".join(notes))
-        self.hf_btn.configure(state="normal" if res.hard_fail else "disabled")
+        self.hf_btn.configure(state="normal" if hard_fail else "disabled")
 
     def _set_roles(self, sites, role, reason, now=False):
         rov = self.role_overrides.setdefault(self.st.title, {})
@@ -1788,6 +2058,10 @@ class HBondApp:
         ttk.Button(b1, text="Refine ▶", command=self.goto_refine).pack(side="left")
         ttk.Button(b1, text="BV table ▶", command=lambda: self.nb.select(TAB_TABLE)).pack(side="left", padx=4)
         ttk.Button(b1, text="Finalize ▶", command=self.send_scheme).pack(side="left")
+        b_ = ttk.Button(b1, text="Strip & re-search...", command=lambda: self.strip_dialog(SUB_SRC_SCHEME))
+        b_.pack(side="left", padx=(4, 0))
+        add_tip("Strip the H around the badly fitting sites of the selected scheme, keep the rest as located H and "
+                "search the stripped part again (new structure '... [partial n]').", b_)
         b2 = ttk.Frame(btns)
         b2.pack(anchor="e", pady=(3, 0))
         self.consol_var = tk.BooleanVar(value=True)
@@ -1808,11 +2082,15 @@ class HBondApp:
             ("cone", "Cone", 45, "e"), ("dis", "Dis.", 40, "e"),
             ("maxf", "max outside F&I", 105, "e"), ("maxg", "max |Δ| GRG", 85, "e"), ("hcell", "H/cell", 60, "e"),
             ("summary", "Inferred H-bonds (donor→acceptors)", 520, "w")], height=10, selectmode="extended")
+        self.sch.make_sortable(SCORE_COLS)
         pw.add(self.sch, weight=2)
         self.sch.tree.tag_configure("hbad", foreground="#b91c1c")
         self.sch.tree.tag_configure("red", background="#fecaca")
         self.sch.tree.tag_configure("mod", background="#fed7aa")
         self.sch.tree.bind("<<TreeviewSelect>>", lambda e: self.show_scheme())
+        for ev_ in ("<ButtonRelease-1>", "<KeyRelease-Up>", "<KeyRelease-Down>"):
+            self.sch.tree.bind(ev_, lambda e: self._ref_source(CMP_SRC_SCHEME) if self.sch.tree.selection()
+                               else None, add="+")
         self.sch.tree.bind("<Double-1>", lambda e: self.send_scheme())
         det = ttk.Frame(pw)
         pw.add(det, weight=3)
@@ -1837,8 +2115,19 @@ class HBondApp:
         self.ref_btn = accent_button(bar, "  Refine  ", self.refine_selected, self.bold)
         self.ref_btn.configure(state="disabled")
         self.ref_btn.pack(side="left", padx=(0, 4))
-        ttk.Button(bar, text="Adjust...", command=self.adjust_scheme).pack(side="left", padx=(0, 10))
-        ttk.Label(bar, text="the scheme selected on the Schemes tab:").pack(side="left")
+        ttk.Button(bar, text="Adjust...", command=self.adjust_scheme).pack(side="left", padx=(0, 4))
+        b_ = ttk.Button(bar, text="Strip & re-search...", command=lambda: self.strip_dialog(
+            SUB_SRC_CMP + self.selected_cmp()["name"] if self.selected_cmp() is not None else SUB_SRC_SCHEME))
+        b_.pack(side="left", padx=(0, 10))
+        add_tip("Strip the H around the badly fitting sites of the selected comparison entry (e.g. an adjusted or "
+                "refined scheme), keep the rest as located H and search the stripped part again.", b_)
+        self.cmp_src = tk.StringVar(value=CMP_SRC_SCHEME)
+        cb_ = ttk.Combobox(bar, textvariable=self.cmp_src, values=[CMP_SRC_SCHEME, CMP_SRC_ENTRY], state="readonly",
+                           width=36)
+        cb_.pack(side="left")
+        add_tip("What 'Refine' works on. It follows your last click: a scheme on the Schemes tab, or an entry in the "
+                "list below (e.g. an adjusted scheme). You can also set it here.", cb_)
+        ttk.Label(bar, text=":").pack(side="left")
         self.ref_mode = tk.StringVar(value="All inferred H")
         for lab in REFINE_MODES:
             ttk.Radiobutton(bar, text=lab, variable=self.ref_mode, value=lab).pack(side="left", padx=3)
@@ -1852,24 +2141,44 @@ class HBondApp:
         self.ref_auto = tk.BooleanVar(value=d.refine_auto_pick)
         bar1b = ttk.Frame(tab)
         bar1b.pack(fill="x", pady=(2, 0))
-        for parent_, lab, var in ((bar, "N worst", self.ref_n), (bar, "Max rotation °", self.ref_max),
-                                  (bar, "H–D–H ±°", self.ref_hdh), (bar1b, "σ_bv vu", self.ref_sbv),
-                                  (bar1b, "σ_hh Å", self.ref_shh), (bar1b, "Similar-strength weight", self.ref_wsym)):
-            ttk.Label(parent_, text=lab).pack(side="left", padx=(10, 3))
-            ttk.Entry(parent_, textvariable=var, width=6).pack(side="left")
-        ttk.Checkbutton(bar1b, text="Auto-pick scheme (best without H···H violations among the top 20, else the "
-                                    "least violating)", variable=self.ref_auto).pack(side="left", padx=(14, 0))
+        ref_help = {
+            "N worst": "'Worst-fitting donor(s)' mode: how many of the worst-fitting donors are refined.",
+            "Max rotation °": "Largest rigid rotation (°) of a water / hydroxyl's H about its O.",
+            "H–D–H ±°": "How far (± °) a water's H–D–H angle may open or close during refinement.",
+            "σ_bv vu": "Weight of bond-valence misfits in the least-squares sum: smaller = BV sums matter more.",
+            "σ_hh Å": "Weight of short H···H contacts in the least-squares sum: smaller = clashes matter more.",
+            "Similar-strength weight": "Bonus weight for a water's two H-bonds having similar strength (0 = off)."}
+        # (row 1 holds the buttons, the source and the modes; the numbers go on row 2 so nothing is cut off)
+        for k, (lab, var) in enumerate((("N worst", self.ref_n), ("Max rotation °", self.ref_max),
+                                        ("H–D–H ±°", self.ref_hdh), ("σ_bv vu", self.ref_sbv),
+                                        ("σ_hh Å", self.ref_shh), ("Similar-strength weight", self.ref_wsym))):
+            lw = ttk.Label(bar1b, text=lab)
+            lw.pack(side="left", padx=(0 if k == 0 else 12, 3))
+            ew = ttk.Entry(bar1b, textvariable=var, width=6)
+            ew.pack(side="left")
+            add_tip(ref_help[lab], lw, ew)
         self.ref_dh = tk.BooleanVar(value=d.refine_dh)
         self.ref_dhr = tk.StringVar(value=str(d.refine_dh_range))
         self.ref_dhw = tk.StringVar(value=str(d.refine_dh_weight))
         bar1c = ttk.Frame(tab)
         bar1c.pack(fill="x", pady=(2, 0))
-        ttk.Checkbutton(bar1c, text="Also refine D–H lengths", variable=self.ref_dh).pack(side="left")
+        cb_ = ttk.Checkbutton(bar1c, text="Auto-pick scheme (best without H···H violations in the top 20)",
+                              variable=self.ref_auto)
+        cb_.pack(side="left")
+        add_tip("When 'Refine' works on the Schemes tab, it picks the scheme itself: the best one without H···H "
+                "violations among the top 20, else the least violating one - instead of using the one selected "
+                "there. Ignored when refining a list entry.", cb_)
+        dh_tip = ("Each inferred D–H may change within ± range; cost = weight × (ΔD–H/σ)², so H move only when the BV "
+                  "misfit / H···H clashes outweigh it.")
+        cb_ = ttk.Checkbutton(bar1c, text="Also refine D–H lengths", variable=self.ref_dh)
+        cb_.pack(side="left", padx=(20, 0))
+        add_tip(dh_tip, cb_)
         for lab, var in (("± range Å (= 2σ)", self.ref_dhr), ("Restraint weight", self.ref_dhw)):
-            ttk.Label(bar1c, text=lab).pack(side="left", padx=(10, 3))
-            ttk.Entry(bar1c, textvariable=var, width=6).pack(side="left")
-        ttk.Label(bar1c, foreground="#555", text="  each inferred D–H may change within ± range; cost = weight × "
-                  "(ΔD–H/σ)², so H move only when BV misfit / H···H clashes outweigh it").pack(side="left")
+            lw = ttk.Label(bar1c, text=lab)
+            lw.pack(side="left", padx=(10, 3))
+            ew = ttk.Entry(bar1c, textvariable=var, width=6)
+            ew.pack(side="left")
+            add_tip(dh_tip, lw, ew)
         bar2 = ttk.Frame(tab)
         bar2.pack(fill="x", pady=4)
         ttk.Button(bar2, text="Add selected scheme (unrefined)", command=self.add_selected_scheme).pack(side="left")
@@ -1889,11 +2198,17 @@ class HBondApp:
             ("cone", "Cone", 45, "e"), ("dis", "Dis.", 40, "e"),
             ("maxf", "max outside F&I", 105, "e"), ("maxg", "max |Δ| GRG", 85, "e"), ("hcell", "H/cell", 60, "e"),
             ("info", "Refined donors (rotation °) / notes", 380, "w")], height=8)
+        self.cmpt.make_sortable(SCORE_COLS)
         pw.add(self.cmpt, weight=2)
         self.cmpt.tree.tag_configure("red", background="#fecaca")
         self.cmpt.tree.tag_configure("mod", background="#fed7aa")
         self.cmpt.tree.tag_configure("cif", foreground="#1d4ed8")
         self.cmpt.tree.bind("<<TreeviewSelect>>", lambda e: self.show_cmp())
+        # 'Refine' works on what was picked last: a click in this list -> its entry (e.g. an adjusted scheme),
+        # a click on the Schemes tab -> that scheme
+        for ev_ in ("<ButtonRelease-1>", "<KeyRelease-Up>", "<KeyRelease-Down>"):
+            self.cmpt.tree.bind(ev_, lambda e: self._ref_source(CMP_SRC_ENTRY) if self.cmpt.tree.selection()
+                                else None, add="+")
         det = ttk.Frame(pw)
         pw.add(det, weight=3)
         self.cmp_flag = tk.Label(det, text="", anchor="w", justify="left", padx=6, pady=3, wraplength=1180)
@@ -1911,15 +2226,21 @@ class HBondApp:
             "exclude each other; partly vacant ones), and the H of the source scheme that fit it - donor and "
             "acceptor present; an H-bond to a vacant position goes to the occupied alternative nearby. Valid = every "
             "donor gets all its H, no H···H or H···atom clash; invalid ones can be shown, opened and exported for "
-            "inspection. Scores are per asymmetric unit (P1 cell / number of symmetry operations), comparable with "
-            "the Schemes tab. Empty for an ordered structure.")).pack(fill="x")
+            "inspection. Scores are per donor (Settings: 'Scores per donor'; otherwise per asymmetric unit = P1 cell / "
+            "number of symmetry operations), comparable with the Schemes tab. Empty for an ordered structure.")
+                  ).pack(fill="x")
         bar = ttk.Frame(tab)
         bar.pack(fill="x", pady=(4, 0))
         ttk.Label(bar, text="Source:").pack(side="left")
         self.sub_src = tk.StringVar(value=SUB_SRC_SCHEME)
-        self.sub_src_box = ttk.Combobox(bar, textvariable=self.sub_src, state="readonly", width=48,
+        self.sub_src_box = ttk.Combobox(bar, textvariable=self.sub_src, state="readonly", width=60,
                                         postcommand=self._sub_sources)
         self.sub_src_box.pack(side="left", padx=4)
+        self.sub_src_box.bind("<<ComboboxSelected>>", lambda e: self._sub_src_picked())
+        add_tip("The scheme whose subschemes 'Find subschemes' derives - or a set of subschemes found earlier in this "
+                "session ('Stored subschemes ...'): choosing one shows it again at once, without searching. Stored "
+                "sets are kept until a new CIF is loaded or the window is closed, and are saved in analysis files.",
+                self.sub_src_box)
         self.sub_btn = accent_button(bar, "  Find subschemes  ", self.find_subschemes, self.bold)
         self.sub_btn.pack(side="left", padx=(4, 10))
         self.sub_consol = tk.BooleanVar(value=True)
@@ -1944,9 +2265,18 @@ class HBondApp:
         bar1b = ttk.Frame(tab)
         bar1b.pack(fill="x", pady=(3, 0))
         self.sub_formula = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar1b, text="Only formula-preserving subschemes: every element (H from the D/A classes) within "
-                                    "±1 atom per formula unit of the Bond valence tab's model (±Z per cell)",
+        ttk.Checkbutton(bar1b, text="Only formula-preserving subschemes: every element within ±1 atom per formula "
+                                    "unit of the Bond valence tab's model (±Z per cell; H ±1 per P1 cell)",
                         variable=self.sub_formula, command=self._refill_subs_keep_selection).pack(side="left")
+        self.sub_hform = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar1b, text="Keep H stoichiometry only (H ±1 per P1 cell; other elements free)",
+                        variable=self.sub_hform, command=self._refill_subs_keep_selection).pack(side="left",
+                                                                                               padx=(14, 0))
+        ttk.Label(tab, foreground="#555", wraplength=1180, justify="left", text=(
+            "Partial hydroxyls: in each ordered cell a copy carries its H or not. With either box ticked, the number "
+            "of OH is chosen so the cell's H stays within ±1 of the model; with neither, so the ordered cell is "
+            "closest to neutral. Which copies is part of the arrangement. Changing these boxes needs 'Find "
+            "subschemes' again for the OH counts (the list filter applies at once).")).pack(fill="x")
         bar2 = ttk.Frame(tab)
         bar2.pack(fill="x", pady=4)
         ttk.Button(bar2, text="Open as structure", command=lambda: self.sub_open()).pack(side="left")
@@ -1959,13 +2289,14 @@ class HBondApp:
         pw = ttk.PanedWindow(tab, orient="vertical")
         pw.pack(fill="both", expand=True)
         self.subt = ScrolledTree(pw, [
-            ("n", "#", 45, "e"), ("total", "Score / asym. unit", 115, "e"), ("bvf", "BV score F&I", 95, "e"),
+            ("n", "#", 45, "e"), ("total", "Total score", 100, "e"), ("bvf", "BV score F&I", 95, "e"),
             ("bvg", "BV score GRG", 95, "e"), ("geom", "Angle pen.", 80, "e"), ("hh", "H···H pen.", 80, "e"),
             ("red", "Red", 40, "e"), ("mod", "Mod.", 45, "e"), ("maxf", "max outside F&I", 105, "e"),
             ("w", "Frequency %", 85, "e"), ("eq", "×n", 40, "e"),
             ("conf", "Occupied disordered positions", 330, "w"), ("status", "Status", 420, "w"),
             ("comp", "Composition vs model (per f.u.)", 260, "w")],
             height=9, selectmode="extended")
+        self.subt.make_sortable(SCORE_COLS + ("w", "eq"))
         pw.add(self.subt, weight=2)
         self.subt.tree.tag_configure("hbad", foreground="#b91c1c")
         self.subt.tree.tag_configure("red", background="#fecaca")
@@ -1981,12 +2312,65 @@ class HBondApp:
 
     def _sub_sources(self):
         vals = [SUB_SRC_SCHEME] + [SUB_SRC_CMP + e["name"] for e in self.cmp] + [SUB_SRC_FINAL]
+        vals += [e["label"] for e in self._stored_subs() if e["subs"] is not self.subs]
         self.sub_src_box.configure(values=vals)
         return vals
 
-    def _sub_source_hs(self):
-        """(H list, description) of the chosen source, or (None, why)."""
+    def _stored_subs(self):
+        """Stored subscheme sets of the structure shown (for an opened subscheme: of its parent)."""
+        if self.st is None:
+            return []
+        title = getattr(self.st, "sub_parent", None) or self.st.title
+        return [e for e in self.sub_store if e["title"] == title]
+
+    def _store_subs(self, r):
+        """Keep a finished set of subschemes for this session (Source menu: 'Stored subschemes #n ...')."""
+        n = max([e["id"] for e in self.sub_store] + [0]) + 1
+        nv = sum(1 for g in r["groups"] if g["valid"])
+        opts = []
+        if r.get("anew"):
+            opts.append("searched anew")
+        if r.get("h_mode") == "formula":
+            opts.append("H ±1")
+        label = "%s#%d: %s - %d valid / %d (%s%s)" % (
+            SUB_SRC_STORED, n, r.get("source", "?"), nv, len(r["groups"]),
+            datetime.datetime.now().strftime("%H:%M"), (", " + ", ".join(opts)) if opts else "")
+        r["store_id"] = n
+        self.sub_store.append({"title": self.st.title, "label": label, "subs": r, "id": n,
+                               "filters": (bool(self.sub_formula.get()), bool(self.sub_hform.get()))})
+        return label
+
+    def _sub_src_picked(self):
+        """A stored set chosen in the Source menu: show it again (no search)."""
         src = self.sub_src.get()
+        if not src.startswith(SUB_SRC_STORED):
+            return
+        e = next((e for e in self._stored_subs() if e["label"] == src), None)
+        if e is None:
+            return
+        if getattr(self.st, "sub_parent", None) is not None:      # an opened subscheme: back to the parent first
+            parent = next((x for x in self.structures if x.title == self.st.sub_parent), None)
+            if parent is None:
+                return
+            self.struct_var.set(parent.title)
+            self.on_structure_change()
+            self.sub_src.set(src)
+        self.subs = e["subs"]
+        # show it with the filters it was searched with (a charge-balance set would otherwise be hidden by
+        # 'Keep H stoichiometry' left checked from a later search)
+        if "filters" in e:
+            self.sub_formula.set(e["filters"][0])
+            self.sub_hform.set(e["filters"][1])
+        self._fill_subs()
+        self.nb.select(TAB_SUBS)
+        self.status_var.set("Showing %s (stored this session; no search)." % src[len(SUB_SRC_STORED):])
+
+    def _sub_source_hs(self, src=None):
+        """(H list, description) of the chosen source (default: the Subschemes tab's), or (None, why)."""
+        src = src or self.sub_src.get()
+        if src.startswith(SUB_SRC_STORED):
+            return None, ("'%s' is a stored set of subschemes (shown when chosen) - choose a scheme as the source "
+                          "to search for new ones" % src)
         if src.startswith(SUB_SRC_CMP):
             name = src[len(SUB_SRC_CMP):]
             e = next((e for e in self.cmp if e["name"] == name), None)
@@ -2027,7 +2411,8 @@ class HBondApp:
             messagebox.showinfo(APP_NAME, "No source scheme: %s." % what)
             return
         st, bv, params = self.st, self.bv, self.params
-        s = hc.replace(self.s, sub_require_link=bool(self.sub_link.get()))
+        s = hc.replace(self.s, sub_require_link=bool(self.sub_link.get()),
+                       sub_h_mode="formula" if (self.sub_formula.get() or self.sub_hform.get()) else "charge")
         anew = bool(self.sub_anew.get())
         formula_only = bool(self.sub_formula.get())
         try:
@@ -2049,7 +2434,10 @@ class HBondApp:
                 ev0 = hc.evaluate_hset(st, bv, hs, s, params)
                 r["src_total"], r["src_geom"] = ev0["total"], ev0["geom"]
                 r["settings"] = s
+                r["st"], r["bv"] = st, bv                       # the analysis it belongs to (stored sets)
                 r["ref_cell"] = hc.cell_contents(st, bv)        # the model of the Bond valence tab
+                if r.get("ref_h", 0) > 1e-6:                    # (+ partly occupied located OH H)
+                    r["ref_cell"]["H"] = r["ref_h"]
                 r["z"], r["z_note"] = hc.effective_z(st, bv)
                 if anew and r["groups"]:
                     n_all = len(r["groups"])
@@ -2113,7 +2501,10 @@ class HBondApp:
             r["source"], r["src_key"] = what, self.sub_src.get()
             r["note"] = (note + " " if note else "") + r["note"]
             self.subs = r
+            label = self._store_subs(r)
             self._fill_subs()
+            self.sub_status.set(self.sub_status.get() + "  Kept as '%s' in the Source menu for this session."
+                                % label[len(SUB_SRC_STORED):])
             if not note:
                 self.nb.select(TAB_SUBS)
 
@@ -2143,13 +2534,17 @@ class HBondApp:
                 "layers not linked - %s (the candidate H-bonds could link it in %dD)" % (txt, pot)]
 
     def _sub_score(self, e):
-        """Scores of a subscheme per asymmetric unit (P1 cell / number of symmetry operations), so that they
-        compare with the disordered structure's schemes; contact counts and max misfit as in the P1 cell."""
-        ev, n = e["ev"], max(1, getattr(e["st"], "sub_units", 1))
+        """Scores of a subscheme comparable with the disordered structure's schemes: per donor when scores are
+        normalised (they already are), else per asymmetric unit (P1 cell / number of symmetry operations);
+        contact counts and max misfit as in the P1 cell."""
+        ev = e["ev"]
+        s = (self.subs or {}).get("settings", self.s)
+        n = 1 if getattr(s, "norm_donors", False) else max(1, getattr(e["st"], "sub_units", 1))
         base = self.s.score_base
         out = {k: ev[k] / n for k in ("bvF", "bvG", "geom", "hh")}
         out["total"] = base + (ev["total"] - base) / n
         out.update({k: ev[k] for k in ("red", "mod", "maxF")})
+        out["n_donor"] = ev.get("n_donor", 1.0) * n
         return out
 
     def _fill_subs(self):
@@ -2178,6 +2573,8 @@ class HBondApp:
             n_comp_ok += bool(ok_c)
             if self.sub_formula.get() and ok_c is False:
                 continue
+            if not self.sub_formula.get() and self.sub_hform.get() and self._sub_comp(g, 0, h_only=True)[0] is False:
+                continue
             if not g["valid"] and not show_bad:
                 continue
             if self.sub_consol.get():
@@ -2193,7 +2590,7 @@ class HBondApp:
                 " ..." if len(g["reasons"]) > 4 else "")
             if g["valid"] and sc is None:
                 status = "valid (not scored yet - select it)"
-            elif g["valid"] and sc["geom"] < r.get("src_geom", 0.0) - 150:
+            elif g["valid"] and sc["geom"] < r.get("src_geom", 0.0) - 150 / sc.get("n_donor", 1.0):
                 status = "valid; strained H directions (angle penalty %.0f vs %.0f in the source scheme - e.g. a " \
                          "cation present here blocks them): refine it" % (sc["geom"], r.get("src_geom", 0.0))
             if conf.get("moved"):
@@ -2203,12 +2600,13 @@ class HBondApp:
                 status = "component %d: %s" % (g["component"], status)
             tag = ("hbad",) if not g["valid"] else (("red",) if sc and sc["red"] else (("mod",) if sc and sc["mod"] else ()))
             self.subt.tree.insert("", "end", iid=str(n - 1), tags=tag, values=(
-                n, _fmt(sc["total"], 1) if sc else "", _fmt(sc["bvF"], 2) if sc else "",
-                _fmt(sc["bvG"], 2) if sc else "", _fmt(sc["geom"], 1) if sc else "", _fmt(sc["hh"], 0) if sc else "",
+                n, _fmt(sc["total"], 2) if sc else "", _fmt(sc["bvF"], 3) if sc else "",
+                _fmt(sc["bvG"], 3) if sc else "", _fmt(sc["geom"], 2) if sc else "", _fmt(sc["hh"], 1) if sc else "",
                 sc["red"] if sc else "", sc["mod"] if sc else "", _fmt(sc["maxF"]) if sc else "",
                 "%.2f" % (100 * w), g.get("equiv", len(g["members"])) if m is None else "", conf["desc"] or "-",
                 status, self._sub_comp(g, m or 0)[1]))
-        txt = "Source: %s%s. %s" % (r.get("source", "?"), (" (score %.1f)" % r["src_total"]) if "src_total" in r
+        self.subt.resort()
+        txt = "Source: %s%s. %s" % (r.get("source", "?"), (" (score %.2f)" % r["src_total"]) if "src_total" in r
                                     else "", r["note"])
         if n_valid == 0 and groups:
             txt += " No valid network - the invalid ones are listed with the reasons (the source scheme cannot be " \
@@ -2219,11 +2617,15 @@ class HBondApp:
                 z, ("; " + r["z_note"]) if r.get("z_note") else "",
                 hc.formula_text({e: v / z for e, v in r["ref_cell"].items()}), n_comp_ok, len(groups),
                 " (only these are listed)" if self.sub_formula.get() else "")
+        if groups and not self.sub_rows:
+            txt = ("None of the %d subschemes passes the ticked filter(s) ('Keep formula' / 'Keep H stoichiometry' / "
+                   "invalid hidden) - untick them to list them.  " % len(groups)) + txt
         self.sub_status.set(txt)
 
-    def _sub_comp(self, g, m):
+    def _sub_comp(self, g, m, h_only=False):
         """(None / True / False, text): composition of a subscheme's P1 cell against the model of the Bond valence
-        tab (every element within ±1 atom per formula unit). The H come from its network (computed when known)."""
+        tab (every element within ±1 atom per formula unit, H within ±1 per P1 cell; h_only: H alone). The H come
+        from its network (computed when known)."""
         r = self.subs
         if r is None or "ref_cell" not in r:
             return None, ""
@@ -2242,6 +2644,8 @@ class HBondApp:
             nh = len(conf["hrecs"])
             if nh:
                 sub["H"] = float(nh)
+        if h_only:
+            return hc.h_stoichiometry_ok(r["ref_cell"], sub), ""
         ok, txt = hc.composition_check(r["ref_cell"], sub, r["z"])
         return ok, ("✓ " if ok else "✗ ") + txt
 
@@ -2254,13 +2658,14 @@ class HBondApp:
         """Evaluation (P1 structure, analysis, score) of displayed row n (computed when first needed)."""
         g, m = self._sub_row(n)
         s = self.subs.get("settings", self.s)
+        st0, bv0 = self.subs.get("st") or self.st, self.subs.get("bv") or self.bv   # the set's own analysis
         if m == 0 and "eval" not in g and g.get("no_network"):
             return None
         if m == 0 and "eval" not in g and g.get("searched"):
             # searched anew (results not stored in the analysis file): search this arrangement again
             src = {"cell": self.subs["cell"], "groups": [{"members": g["members"], "weight": g["weight"],
                                                           "key": g["key"][0]}]}
-            nets = hc.research_subschemes(self.st, self.bv, s, self.params, src, top=g["key"][1] + 1, max_conf=1)
+            nets = hc.research_subschemes(st0, bv0, s, self.params, src, top=g["key"][1] + 1, max_conf=1)
             hit = next((x for x in nets if x["key"][1] == g["key"][1]), nets[0] if nets else None)
             if hit is None or "eval" not in hit:
                 return None
@@ -2269,13 +2674,13 @@ class HBondApp:
             return g["eval"]
         if m == 0:
             if "eval" not in g:
-                g["eval"] = self._sub_evaluate(self.st, self.bv, s, self.subs["cell"], g["members"][0])
+                g["eval"] = self._sub_evaluate(st0, bv0, s, self.subs["cell"], g["members"][0])
                 self._sub_link_check(g, s)
                 g["score"] = self._sub_score(g["eval"])
             return g["eval"]
         ev = g.setdefault("member_eval", {})
         if m not in ev:
-            ev[m] = self._sub_evaluate(self.st, self.bv, self.s, self.subs["cell"], g["members"][m])
+            ev[m] = self._sub_evaluate(st0, bv0, s, self.subs["cell"], g["members"][m])
         return ev[m]
 
     def _sub_selected_rows(self):
@@ -2429,9 +2834,22 @@ class HBondApp:
         self.sub_status.set("Wrote %d subscheme CIF(s): %s" % (len(rows), where))
         self.status_var.set("Wrote %s" % where)
 
+    def _export_view(self, st, hs):
+        """(structure, H list, drop CIF H, exact) to write outputs from: for a partial (stripped & re-searched)
+        structure, the original structure with the kept H as hypothetical H again - the outputs are then those of
+        an ordinary scheme. exact = False: the site numbering differs from the analysis (CIF H left out)."""
+        drop = bool(self.s.ignore_located) if self.s is not None else False
+        if getattr(st, "partial_base", None) is None:
+            return st, hs, drop, True
+        st0, hs0, exact = hc.partial_export_view(st, hs)
+        return st0, hs0, drop or not exact, exact
+
     def write_cif(self, st, bv, hs):
         """Write the CIF for H set hs: a subscheme structure -> its own P1 CIF
         (<name>_hypothetical_subscheme<n>.cif); otherwise the source CIF with the H added. Returns the path."""
+        st, hs, drop, exact = self._export_view(st, hs)
+        if not exact and getattr(st, "sub_parent", None) is None:
+            bv = None                                   # (formula not rewritten: numbering differs)
         if getattr(st, "sub_parent", None) is not None:
             _f, paths = hc.subscheme_paths(st.source, [getattr(st, "sub_number", 0) or 0],
                                            optimized=bool(getattr(st, "optimized", None)))
@@ -2439,7 +2857,7 @@ class HBondApp:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(hc.subscheme_cif_text(st, bv, hs, "source: %s" % getattr(st, "sub_source", "")))
             return path
-        path, _labels = hc.write_hypothetical_cif(st, hs, self.s, drop_cif_h=self.s.ignore_located, bv=bv)
+        path, _labels = hc.write_hypothetical_cif(st, hs, self.s, drop_cif_h=drop, bv=bv)
         return path
 
     def _subs_follow_refine(self, r, new_name):
@@ -2568,8 +2986,8 @@ class HBondApp:
         txt.pack(fill="both", expand=True, padx=6, pady=6)
 
         def regenerate():
-            hs = self.final_hatoms()
-            out = hc.shelx_export(st, hs, self.s, state["res"], drop_cif_h=self.s.ignore_located)
+            st_x, hs, drop, _exact = self._export_view(st, self.final_hatoms())
+            out = hc.shelx_export(st_x, hs, self.s, state["res"], drop_cif_h=drop)
             state["out"] = out
             n = sum(1 for h in hs if not h.located)
             if state["res"]:
@@ -2632,6 +3050,100 @@ class HBondApp:
         ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
         regenerate()
         self._shelx_win = (win, txt, regenerate, write_ins, load_res, state, src_var)
+
+    def bind_dialog(self):
+        """BIND (+ EQIV) for the donor...acceptor pairs of the Finalize selection. Existing EQIV of the .res are
+        kept as they are (reused when they fit), new ones are numbered after them."""
+        if self.st is None:
+            return
+        st = self.st
+        win = tk.Toplevel(self.root)
+        win.title("%s - SHELXL BIND for %s" % (APP_NAME, st.name))
+        win.geometry("900x600")
+        ico = _resource("HydroGEN.ico")
+        if ico:
+            try:
+                win.iconbitmap(ico)
+            except tk.TclError:
+                pass
+        state = {"res": st.res_text, "src": "the .res embedded in the CIF" if st.res_text else None, "out": None}
+        top = ttk.Frame(win, padding=6)
+        top.pack(fill="x")
+        src_var = tk.StringVar()
+        ttk.Label(top, textvariable=src_var, wraplength=860, justify="left").pack(fill="x")
+        bar = ttk.Frame(win, padding=(6, 0))
+        bar.pack(fill="x")
+        txt = tk.Text(win, wrap="none", font=("Consolas", 10))
+        dark = self.theme.get() == "dark"
+        txt.configure(background="#2a2f36" if dark else "#fcfcfc", foreground="#e5e7eb" if dark else "#111111",
+                      insertbackground="#e5e7eb" if dark else "#111111")
+        ys = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=ys.set)
+        ys.pack(side="right", fill="y", pady=6)
+        txt.pack(fill="both", expand=True, padx=6, pady=6)
+
+        def regenerate():
+            st_x, hs, _drop, _exact = self._export_view(st, self.final_hatoms())
+            out = hc.shelx_bind(st_x, hs, state["res"])
+            state["out"] = out
+            src = getattr(self, "_fin_src", "") or "Finalize selection"
+            if state["res"]:
+                src_var.set("Pairs of: %s. Existing EQIV read from %s (never renumbered or redefined). 'Write .ins' "
+                            "saves a copy of it with the new EQIV and BIND added." % (src, state["src"]))
+            else:
+                src_var.set("Pairs of: %s. No .res loaded - EQIV are numbered from $1; load the .res / .ins you "
+                            "refine with so that its EQIV (used by HTAB, DFIX ...) are not clashed with." % src)
+            body = out["text"]
+            if out["warnings"]:
+                body = "REM " + "\nREM ".join(out["warnings"]) + "\n\n" + body
+            if not out["bind"]:
+                body = "REM No new donor...acceptor pair in the Finalize selection.\n\n" + body
+            txt.configure(state="normal")
+            txt.delete("1.0", "end")
+            txt.insert("1.0", body)
+            ins_btn.configure(state="normal" if out["ins"] else "disabled")
+
+        def load_res():
+            p = filedialog.askopenfilename(parent=win, title="Load SHELXL .res / .ins", filetypes=[
+                ("SHELXL .res / .ins", "*.res *.ins"), ("All files", "*.*")])
+            if p:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    state["res"] = fh.read()
+                state["src"] = os.path.basename(p)
+                regenerate()
+
+        def use_embedded():
+            state["res"], state["src"] = st.res_text, "the .res embedded in the CIF"
+            regenerate()
+
+        def write_ins():
+            out = state["out"]
+            if not out or not out["ins"]:
+                return
+            ins_path, hkl_path = hc.shelx_output_paths(st.source, optimized=bool(getattr(st, "optimized", None)),
+                                                       tag="HydroGEN_BIND")
+            with open(ins_path, "w", encoding="utf-8", newline="\r\n") as fh:
+                fh.write(out["ins"])
+            msg = "Wrote %s" % ins_path
+            if st.hkl_text:
+                with open(hkl_path, "w", encoding="utf-8", newline="\r\n") as fh:
+                    fh.write(st.hkl_text.strip("\n") + "\n")
+                msg += " and %s" % os.path.basename(hkl_path)
+            src_var.set(msg + ".")
+            self.status_var.set(msg)
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(txt.get("1.0", "end"))
+
+        ttk.Button(bar, text="Load .res / .ins...", command=load_res).pack(side="left")
+        ttk.Button(bar, text="Use .res embedded in CIF", command=use_embedded,
+                   state="normal" if st.res_text else "disabled").pack(side="left", padx=4)
+        ins_btn = ttk.Button(bar, text="Write .ins (+ .hkl)", command=write_ins)
+        ins_btn.pack(side="left", padx=(12, 4))
+        ttk.Button(bar, text="Copy lines", command=copy).pack(side="left")
+        ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
+        regenerate()
 
     def _build_table_tab(self):
         tab = ttk.Frame(self.nb, padding=4)
@@ -2727,6 +3239,7 @@ class HBondApp:
         self.cif_btn.configure(state="disabled")
         self.cif_btn.pack(side="left", padx=(16, 4))
         ttk.Button(bar, text="SHELXL (.res / DFIX)...", command=self.shelx_dialog).pack(side="left", padx=(0, 4))
+        ttk.Button(bar, text="SHELXL BIND...", command=self.bind_dialog).pack(side="left", padx=(0, 4))
         ttk.Button(bar, text="BV table ▶", command=self.show_final_table).pack(side="left")
         self.fin_status = tk.StringVar(value="Click ☐ (or double-click a row, or select rows and press Space) "
                                              "to include an H atom. Bold = passes all tests; ■ = located in the CIF.")
@@ -2778,6 +3291,7 @@ class HBondApp:
             return
         self.clear_all()
         self._cache = {}
+        self.sub_store = []                     # stored subscheme sets belong to the structures being replaced
         self.structures = structures
         self.project_path = None
         self.root.title(APP_TITLE)
@@ -2785,7 +3299,7 @@ class HBondApp:
         self.struct_box.configure(values=names, state="readonly")
         self.struct_var.set(names[0])
         self.on_structure_change()
-        self.run_btn.configure(state="normal" if self.params else "disabled")
+        self._set_run_state("normal" if self.params else "disabled")
 
     # ========================================================== lower symmetry
     def lower_symmetry_dialog(self):
@@ -2942,30 +3456,48 @@ class HBondApp:
         self.env_box.configure(state="disabled", values=[])
 
     # ================================================================= running
-    def run(self, keep_selection=False):
+    def _set_run_state(self, state):
+        """'Run analysis' and 'Only BV' are enabled / disabled together."""
+        self.run_btn.configure(state=state)
+        if getattr(self, "bvonly_btn", None) is not None:
+            self.bvonly_btn.configure(state=state)
+
+    def run(self, keep_selection=False, bv_only=False):
+        """The analysis in a worker thread. bv_only: the bond-valence step only (sums, classes, roles, located H,
+        candidates and options) - no scheme search; hand-made changes are applied and kept as for a full run."""
         st = self.current_structure()
         if st is None or self.params is None:
             return
+        if bv_only and self.st is not None and st.title == self.st.title:
+            keep_selection = True
         try:
             s = self.settings()
             la = self.located_args(s)
         except ValueError as e:
             messagebox.showerror("Invalid settings", str(e))
             return
-        if self._pending and self.st is not None and st is self.st:
+        if self._pending and self.st is not None and st.title == self.st.title:
             keep_selection = True              # applying hand-made changes: keep the user's selections
         self._clear_pending()
         sel = self.sites.tree.selection() if keep_selection else ()
         checked_keys = {self.fin_rowkey.get(i) for i in self.checked} if keep_selection else set()
         donor_set = {d["i"] for d in self.res.donors} if (keep_selection and self.res) else None
         self.clear_all()
-        self.run_btn.configure(state="disabled")
+        self._set_run_state("disabled")
         self.status_var.set("Running...")
         self.root.config(cursor="watch")
         ov = self.overrides.setdefault(st.title, {})
         cov = dict(self.class_overrides.setdefault(st.title, {}))
         rov = dict(self.role_overrides.setdefault(st.title, {}))
         vov = dict(self.valence_overrides.setdefault(st.title, {}))
+        oov = dict(self.occ_overrides.get(st.title, {}))
+        if oov and getattr(st, "sub_spec", None) is None:
+            st = hc.with_occupancies(st, oov)          # hand-set occupancies: analysed on a copy
+        # what this analysis is run with (for the recipe of stored schemes, and to restore it later)
+        meta = {"inputs": self.get_inputs(), "classes": cov, "valences": vov, "roles": rov,
+                "role_reason": dict(self.role_reason.get(st.title, {})), "occ": oov,
+                "bonds": {(i, tuple(k)): v for (i, k), v in ov.items()},
+                "when": datetime.datetime.now().isoformat(timespec="seconds")}
 
         def progress(done, total):
             self._progress = ("Searching schemes... %d / %d" % (done, total)) if total else \
@@ -2974,11 +3506,31 @@ class HBondApp:
         def work():
             try:
                 self._progress = "Bond valence..."
+                if bv_only:                                       # no scheme search
+                    rov2 = dict(getattr(st, "forced_roles", None) or {}) if getattr(st, "sub_spec", None) is not None \
+                        else {}
+                    rov2.update(rov)
+                    bv = hc.analyse_bv(st, self.params, s, ov, cov, vov)
+                    hc.apply_site_roles(st, bv, s, rov2)
+                    loc_all = hc.located_hatoms(st, bv, self.params, s)
+                    loc = [] if s.ignore_located else loc_all
+                    self._progress = "H-bond candidates..."
+                    donors = hc.infer_hbonds(st, bv, self.params, s, loc)
+                    bv.bv_only = True
+                    bv.meta = meta
+                    if getattr(st, "occ_set", None):
+                        bv.notes.insert(0, self._occ_note(st))
+                    located = hc.located_hbonds(st, env_radius=s.env_radius, **la)
+                    self._result = ("ok", (st, s, bv, loc, donors, None, located, loc_all))
+                    return
                 if getattr(st, "sub_spec", None) is not None:     # a subscheme: its own network only
                     bv, loc, donors, res, loc_all = hc.subscheme_analysis(st, self.params, s, ov, cov, vov, rov)
                 else:                                             # (charge-balanced rounds when ticked)
                     bv, loc, donors, res, loc_all = hc.analyse_and_search(st, self.params, s, ov, cov, vov, rov,
                                                                           progress)
+                res.meta = meta
+                if getattr(st, "occ_set", None):
+                    bv.notes.insert(0, self._occ_note(st))
                 located = hc.located_hbonds(st, env_radius=s.env_radius, **la)
                 self._result = ("ok", (st, s, bv, loc, donors, res, located, loc_all))
             except Exception as e:  # noqa: BLE001
@@ -2996,7 +3548,7 @@ class HBondApp:
             self.root.after(150, self._poll)
             return
         self.root.config(cursor="")
-        self.run_btn.configure(state="normal")
+        self._set_run_state("normal")
         if self._result is None:
             return
         status, payload = self._result
@@ -3008,8 +3560,20 @@ class HBondApp:
         self._apply_payload(payload)
         sel, checked_keys, donor_set = self._keep
         if sel:
-            self.sites.tree.selection_set(sel)
-            self.sites.tree.see(sel[0])
+            try:
+                self.sites.tree.selection_set(sel)
+                self.sites.tree.see(sel[0])
+            except tk.TclError:
+                pass
+        if self.res is None:                    # 'Only BV': no schemes
+            q = hc.formula_charge(self.st, self.bv)["total"]
+            self.status_var.set("Bond-valence step done (Only BV): %d sites, %d located H%s, %d donor(s) with missing H; "
+                                "formula charge %+.2f. No scheme search - press 'Run analysis' for schemes (your "
+                                "adjustments are kept)." % (
+                                    len(self.st.atoms), sum(1 for h in self.loc_all if h.primary),
+                                    " (ignored)" if self.s.ignore_located and self.loc_all else "",
+                                    sum(1 for d in self.donors if d["n_missing"]), q))
+            return
         # keep the user's Finalize selection only if the same donors still need H
         if checked_keys and donor_set == {d["i"] for d in self.res.donors}:
             self.checked = {iid for iid in self.fin_h if self.fin_rowkey.get(iid) in checked_keys}
@@ -3023,6 +3587,10 @@ class HBondApp:
             self.status_var.set(self.status_var.get() + "  ⚠ Hard fail: %s - see the Disorder tab or press "
                                 "'Re-evaluate without hard-fail donors'."
                                 % ", ".join(self.st.atoms[i].label for i in self.res.hard_fail))
+        if getattr(self.st, "partial_base", None) is not None:
+            self.status_var.set(self.status_var.get() + "  Partial structure: %d H kept from %s as located H." % (
+                len(self.st.partial_h), self.st.partial_of))
+        self._strip_after_run()
         if self._pending_restore is not None:
             data, self._pending_restore = self._pending_restore, None
             self._restore_after_run(data)
@@ -3032,13 +3600,13 @@ class HBondApp:
         located H) - after a run, or restored from a snapshot / saved analysis."""
         self.st, self.s, self.bv, self.loc_h, self.donors, self.res, self.located, self.loc_all = payload
         self.populate_all()
-        self.ref_btn.configure(state="normal" if self.res.schemes else "disabled")
+        self.ref_btn.configure(state="normal" if (self.res is not None and self.res.schemes) else "disabled")
         self.export_btn.configure(state="normal")
-        self.run_btn.configure(state="normal" if self.params else "disabled")
+        self._set_run_state("normal" if self.params else "disabled")
 
     def _snapshot(self):
         """Everything needed to show the current analysis again without re-running it."""
-        if self.st is None or self.res is None:
+        if self.st is None or self.bv is None:
             return None
         try:
             fin = [h for _i, h in sorted(self._fin_effective().items())]
@@ -3071,7 +3639,7 @@ class HBondApp:
             self.sub_src.set(snap["sub_src"])
         self._fill_subs()
         r = snap.get("scheme_sel")
-        if r is not None and self.res.schemes and r < len(self.res.schemes):
+        if r is not None and self.res is not None and self.res.schemes and r < len(self.res.schemes):
             self.sch.tree.selection_set(str(r))
             self.sch.tree.see(str(r))
         self.status_var.set(snap.get("status") or "Restored.")
@@ -3122,10 +3690,19 @@ class HBondApp:
             noh = bv.bvs_noH[i]
             gr = i in getattr(bv, "nh4_gr", ())
             occ_txt = _fmt(a.occ, 3)
-            if abs(getattr(a, "occ_cif", a.occ) - a.occ) > 1e-6:
+            if role == "absent":                     # occupancy 0: left out of everything
+                cls = "LEFT OUT (occupancy 0)" + (
+                    " - rides on %s" % st.occ_riding[a.label] if a.label in (getattr(st, "occ_riding", None) or {})
+                    else "")
+                tag = ("absent",)
+            if a.label in (getattr(st, "occ_set", None) or {}):
+                occ_txt = "%s set (CIF %.3f)" % (self._frac_text(a.occ), a.occ_cif)
+                tag = tag + ("manual",)
+            elif abs(getattr(a, "occ_cif", a.occ) - a.occ) > 1e-6:
                 occ_txt += " (CIF %.3f)" % a.occ_cif
             self.sites.tree.insert("", "end", iid=str(i), tags=tag, values=(
-                a.label, a.el, role, "1+ (NH4+)" if gr else _val_text(bv.valence.get(i), role), occ_txt,
+                a.label, a.el, role, "1+ (NH4+)" if gr else ("" if role == "absent" else
+                                                             _val_text(bv.valence.get(i), role)), occ_txt,
                 _fmt(bv.bvs[i]), _fmt(noh) if abs(noh - bv.bvs[i]) > 1e-9 else "", _fmt(dev), bv.nsum[i],
                 _fmt(bv.weak[i]) if bv.weak[i] else "", cls,
                 "NH4+ as a whole: García-Rodríguez et al. 2000" if gr else
@@ -3207,6 +3784,12 @@ class HBondApp:
             self.valence_menu(cats, event)
             return
         if bv.roles[i] != "anion":
+            m = tk.Menu(self.root, tearoff=0)            # other sites (H ...): occupancy only
+            self._add_occ_menu(m, [int(r) for r in sel])
+            try:
+                m.tk_popup(event.x_root, event.y_root)
+            finally:
+                m.grab_release()
             return
         ans = [int(r) for r in sel if bv.roles[int(r)] == "anion"]
         names = self._names(ans)
@@ -3237,6 +3820,7 @@ class HBondApp:
         for r in ("normal", "acceptor", "exclude"):
             m.add_command(label=mark(all(bv.hrole.get(k, "normal") == r for k in ans)) + ROLE_TEXT[r],
                           command=lambda r=r: self._set_roles(ans, r, "set by hand"))
+        self._add_occ_menu(m, ans)
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
@@ -3298,10 +3882,99 @@ class HBondApp:
         auto = bv.how.get(sites[0], "") if len(sites) == 1 else "each from the formula / BV fit"
         m.add_command(label=("● " if all(k not in vov for k in sites) else "   ") + "automatic (%s)" % auto,
                       command=lambda: self.set_valence(sites, None))
+        self._add_occ_menu(m, sites)
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
             m.grab_release()
+
+    # ------------------------------------------------------------ site occupancies
+    @staticmethod
+    def _frac_text(x):
+        for f, t in zip(hc.IDEAL_OCCUPANCIES, ("0", "1/4", "1/3", "1/2", "2/3", "3/4", "1")):
+            if abs(x - f) < 1e-6:
+                return t
+        return "%.3f" % x
+
+    def _occ_note(self, st):
+        txt = "Occupancies set by hand (used instead of the CIF's): " + "; ".join(
+            "%s %.3f → %s" % (lab, a, self._frac_text(b)) for lab, (a, b) in st.occ_set.items()) + "."
+        out = [st.atoms[i].label for i, a in enumerate(st.atoms) if hc.is_absent(a)]
+        if out:
+            riding = getattr(st, "occ_riding", None) or {}
+            txt += " LEFT OUT (occupancy 0 - treated as if not in the CIF: no bonds, no class, no H-bonds, not in " \
+                   "the BV table or the searches): %s%s." % (", ".join(out), (" (H riding on them: %s)" % ", ".join(
+                       "%s on %s" % kv for kv in sorted(riding.items()))) if riding else "")
+        return txt
+
+    def _base_occ(self, i):
+        """Occupancy of site i as loaded (before any hand-set value)."""
+        base = getattr(self.st, "_occ_base", None) or self.st
+        return base.atoms[i].occ
+
+    def _add_occ_menu(self, m, sites):
+        """'Occupancy' submenu for the right-click menu of the Bond valence sites: the nearest common fraction,
+        one of the fractions, a typed value, or the CIF's value (applied at the next Run analysis)."""
+        oov = self.occ_overrides.get(self.st.title, {})
+        sub = tk.Menu(m, tearoff=0)
+        now = self.st.atoms[sites[0]].occ
+        if len(sites) == 1:
+            i = sites[0]
+            sub.add_command(label="Occupancy of %s: CIF %.3f, used %s" % (
+                self.st.atoms[i].label, self._base_occ(i), self._frac_text(now)), state="disabled")
+            ideal_lab = "ideal: nearest common fraction (→ %s)" % self._frac_text(hc.ideal_occupancy(self._base_occ(i)))
+        else:
+            sub.add_command(label="Occupancy of %s:" % self._names(sites), state="disabled")
+            ideal_lab = "ideal: each to its nearest common fraction"
+
+        def mark(cond):
+            return "● " if cond else "   "
+        sub.add_command(label="   " + ideal_lab, command=lambda: self.set_occupancy(sites, "ideal"))
+        sub.add_separator()
+        for f in hc.IDEAL_OCCUPANCIES:
+            sub.add_command(label=mark(all(abs(oov.get(k, -1) - f) < 1e-6 for k in sites)) + self._frac_text(f) + (
+                "   (leave the site out - as if it were not in the CIF)" if f == 0 else ""),
+                            command=lambda f=f: self.set_occupancy(sites, f))
+        sub.add_command(label=mark(any(k in oov and all(abs(oov[k] - f) > 1e-6 for f in hc.IDEAL_OCCUPANCIES)
+                                       for k in sites)) + "type a value...",
+                        command=lambda: self._ask_occupancy(sites))
+        sub.add_separator()
+        sub.add_command(label=mark(all(k not in oov for k in sites)) + "as in the CIF",
+                        command=lambda: self.set_occupancy(sites, None))
+        m.add_separator()
+        m.add_cascade(label=mark(any(k in oov for k in sites)) + "Occupancy (now %s%s)" % (
+            self._frac_text(now), "" if len(sites) == 1 else " ..."), menu=sub)
+
+    def _ask_occupancy(self, sites):
+        from tkinter import simpledialog
+        q = simpledialog.askfloat(APP_NAME, "Occupancy of %s (0-1; e.g. 0.5; 0 = leave the site out):"
+                                  % self._names(sites), parent=self.root, minvalue=0.0, maxvalue=1.0)
+        if q is not None:
+            self.set_occupancy(sites, round(q, 4))
+
+    def set_occupancy(self, sites, value):
+        """Hand-set the occupancy of one or several sites: a number, 'ideal' (nearest common fraction of the
+        CIF value) or None (back to the CIF value). One pending change, applied at the next Run analysis."""
+        if not sites or self.st is None:
+            return
+        oov = self.occ_overrides.setdefault(self.st.title, {})
+        shown = []
+        for i in sites:
+            v = hc.ideal_occupancy(self._base_occ(i)) if value == "ideal" else value
+            if v is None or abs(v - self._base_occ(i)) < 1e-9:
+                oov.pop(i, None)
+                new = "CIF %.3f" % self._base_occ(i)
+            else:
+                oov[i] = float(v)
+                new = self._frac_text(float(v))
+            shown.append(new)
+            iid = str(i)
+            if self.sites.tree.exists(iid):
+                vals = list(self.sites.tree.item(iid)["values"])
+                vals[4] = "%s → %s (pending)" % (str(vals[4]).split(" →")[0], new)
+                self.sites.tree.item(iid, values=vals, tags=tuple(self.sites.tree.item(iid)["tags"]) + ("manual",))
+        what = shown[0] if len(set(shown)) == 1 else ("nearest common fractions" if value == "ideal" else "set")
+        self._mark_pending("occupancy of %s → %s" % (self._names(sites), what))
 
     def _ask_avg_valence(self, sites, states):
         from tkinter import simpledialog
@@ -3494,6 +4167,13 @@ class HBondApp:
 
     def populate_schemes(self):
         st, res = self.st, self.res
+        if res is None:                            # 'Only BV' / bond-valence step: no search yet
+            self.sch.clear()
+            self.sch_bv.clear()
+            self.sch_info.set("Only the bond-valence step has run - press 'Run analysis' to search and rank schemes "
+                              "(your adjustments are kept).")
+            self.sch_flag.configure(text="", background=self.root.cget("background"))
+            return
         if self.consol_var.get() and res is not None and res.schemes and not getattr(res, "consolidated", False):
             hc.consolidate_schemes(st, res)
         self.sch.clear()
@@ -3516,9 +4196,11 @@ class HBondApp:
                    if not self.s.ignore_located else "Located H in the CIF are IGNORED (every H is predicted).")
         self.sch_info.set(
             "%s combinations (%s); top %d shown, ranked by %s. %s Score = BV score + angle penalties + "
-            "H···H penalties.%s%s"
+            "H···H penalties%s.%s%s"
             % ("{:,}".format(res.n_total), res.method, len(res.schemes),
                {"both": "the mean of F&I and GRG", "grg": "GRG", "fi": "F&I"}[self.s.rank_by], loc_txt,
+               (", each per donor (÷ %.2f = the donor sites' occupancies added up)" % res.schemes[0]["n_donor"])
+               if getattr(self.s, "norm_donors", False) and res.schemes[0].get("n_donor") else "",
                ("  No passing candidates for: %s." % skipped) if skipped else "", hidden))
         if getattr(res, "consolidated", False) and any(sc.get("equiv", 1) > 1 for sc in res.schemes):
             self.sch_info.set(self.sch_info.get() + "  Schemes with the same acceptor atoms are merged: (×n) = number "
@@ -3531,15 +4213,16 @@ class HBondApp:
             tag = ("red",) if sc["red"] else (("mod",) if sc["mod"] else ())
             if hf is not None and abs(sc["h_cell"] - hf) > 0.05:
                 tag = tag + ("hbad",)
-            same = abs(sc["bvF"] - best_f) <= 0.05
+            same = abs(sc["bvF"] - best_f) <= 0.05 / sc.get("n_donor", 1.0)
             n_same += same
             eq = sc.get("equiv", 1)
             rank = ("%d (×%d%s)" % (r, eq, " var." if sc.get("variants") else "")) if eq > 1 else r
             self.sch.tree.insert("", "end", iid=str(r - 1), tags=tag, values=(
-                rank, "≡" if same else "", _fmt(sc["total"], 2), _fmt(sc["bvF"], 2), _fmt(sc["bvG"], 2),
-                _fmt(sc["geom"], 1), _fmt(sc["hh"], 0), int(sc["red"]), int(sc["mod"]), int(sc.get("sev", 0)),
+                rank, "≡" if same else "", _fmt(sc["total"], 2), _fmt(sc["bvF"], 3), _fmt(sc["bvG"], 3),
+                _fmt(sc["geom"], 2), _fmt(sc["hh"], 1), int(sc["red"]), int(sc["mod"]), int(sc.get("sev", 0)),
                 int(sc.get("cone", 0)), int(sc.get("dis", 0)), _fmt(sc["maxF"]),
                 _fmt(sc["maxG"]), _fmt(sc["h_cell"], 2), hc.scheme_summary(st, res, sc)))
+        self.sch.resort()
         if n_same > 1:
             self.sch_info.set(self.sch_info.get() + "  ≡ %d schemes have the same F&I balance as #1 (e.g. H-bonds "
                               "running the other way round a ring of waters): F&I cannot tell them apart and only "
@@ -3564,17 +4247,17 @@ class HBondApp:
             lab = (labels or {}).get(id(h))
             if lab:
                 return lab + ("" if h.located else "*")
-            return "H(%s→%s)" % (self.st.atoms[h.donor].label,
-                                 self.st.atoms[h.cand.acceptor].label if h.cand else "?")
+            return "H(%s→%s)" % (st.atoms[h.donor].label,
+                                 st.atoms[h.cand.acceptor].label if h.cand else "?")
 
         def pair(c):
             a, b, d, op, shift = c
-            return "%s–%s [%s] %.2f Å" % (name(a), name(b), self.st.symop_code(op, shift), d)
+            return "%s–%s [%s] %.2f Å" % (name(a), name(b), st.symop_code(op, shift), d)
 
         extra = ""
         if cones:
             extra += "   |   ⚠ H-bond inside a water's acceptor cone: " + "; ".join(
-                "%s→%s (%.0f° < %.0f°)" % (name(h), self.st.atoms[w].label, a, half) for h, w, a, half in cones)
+                "%s→%s (%.0f° < %.0f°)" % (name(h), st.atoms[w].label, a, half) for h, w, a, half in cones)
         if dis:
             extra += "   |   disorder-only donor conflicts (donor occupancies sum ≤ 1, not geometry): " + "; ".join(
                 pair(c) for c in dis)
@@ -3641,9 +4324,10 @@ class HBondApp:
             messagebox.showinfo(APP_NAME, "Comparing the first 12 selected schemes.")
         self._compare_window(entries)
 
-    def _donor_view(self, hs):
-        """{donor: (acceptor keys, text, A1-D-A2 angle, angle penalty)} for a set of H atoms."""
-        st, s = self.st, self.s
+    def _donor_view(self, hs, st=None, s=None):
+        """{donor label: (acceptor keys, text, A1-D-A2 angle, angle penalty)} for a set of H atoms (labels, so
+        that schemes of different analyses of one structure can be compared)."""
+        st, s = st or self.st, s or self.s
         by = {}
         for h in hs:
             if h.cand is not None and not getattr(h, "flipped", False):
@@ -3661,16 +4345,25 @@ class HBondApp:
                 txt += "  (%.0f°)" % ang
             if pen < -0.05:
                 txt += "  ⚠%.0f" % pen
-            out[i] = (frozenset(dct), txt, ang, pen)
+            out[st.atoms[i].label] = (frozenset(dct), txt, ang, pen)
         return out
 
     def _compare_window(self, entries):
-        st, bv, s, params = self.st, self.bv, self.s, self.params
+        """Side-by-side comparison. entries: (name, H list) of the current analysis, or dicts {name, hs, st, bv,
+        s, ev} of stored schemes, each scored in its own analysis (donors and sites matched by label)."""
+        params = self.params
         data = []
-        for name, hs in entries:
-            ev = hc.evaluate_hset(st, bv, hs, s, params)
-            data.append({"name": name, "hs": hs, "ev": ev, "don": self._donor_view(hs),
-                         "labels": hc.label_hydrogens(st, hs)})
+        for e in entries:
+            if isinstance(e, tuple):
+                name, hs = e
+                st_, bv_, s_, ev = self.st, self.bv, self.s, None
+            else:
+                name, hs, st_, bv_, s_, ev = e["name"], e["hs"], e["st"], e["bv"], e["s"], e.get("ev")
+            ev = ev or hc.evaluate_hset(st_, bv_, hs, s_, params)
+            data.append({"name": name, "hs": hs, "ev": ev, "st": st_, "bv": bv_, "s": s_,
+                         "don": self._donor_view(hs, st_, s_), "labels": hc.label_hydrogens(st_, hs)})
+        current = all(d["st"] is self.st for d in data)
+        st, bv, s = data[0]["st"], data[0]["bv"], data[0]["s"]
         win = tk.Toplevel(self.root)
         win.title("%s - compare schemes (%s)" % (APP_NAME, st.name))
         win.geometry("1150x700")
@@ -3680,7 +4373,13 @@ class HBondApp:
         outer.pack(fill="both", expand=True)
         names = [d["name"] for d in data]
         ref = data[0]
-        donors = sorted({i for d in data for i in d["don"]} | {d_["i"] for d_ in self.donors})
+        order = {a.label: k for k, a in enumerate(st.atoms)}
+        donors = sorted({i for d in data for i in d["don"]} |
+                        ({st.atoms[d_["i"]].label for d_ in self.donors} if current else set()),
+                        key=lambda lab: (order.get(lab, 10 ** 6), lab))
+
+        def hb(x):                         # H-bonds of a donor as text (acceptor labels + symmetry codes)
+            return x[1].split("  ")[0] if x else None
 
         # ---- what differs (text)
         lines = []
@@ -3688,11 +4387,11 @@ class HBondApp:
             diff = []
             for i in donors:
                 a, b = ref["don"].get(i), d["don"].get(i)
-                if (a[0] if a else None) != (b[0] if b else None):
-                    diff.append("%s: %s → %s" % (st.atoms[i].label, a[1].split("  ")[0] if a else "—",
+                if hb(a) != hb(b):
+                    diff.append("%s: %s → %s" % (i, a[1].split("  ")[0] if a else "—",
                                                  b[1].split("  ")[0] if b else "—"))
             dt = d["ev"]["total"] - ref["ev"]["total"]
-            lines.append("%s vs %s (total %+.1f): %s" % (d["name"], ref["name"], dt,
+            lines.append("%s vs %s (total %+.2f): %s" % (d["name"], ref["name"], dt,
                                                          "; ".join(diff) if diff else "same H-bonds"))
         ttk.Label(outer, text="\n".join(lines), wraplength=1100, justify="left").pack(fill="x")
         nb = ttk.Notebook(outer)
@@ -3703,20 +4402,20 @@ class HBondApp:
         t1 = ScrolledTree(nb, cols, height=14)
         nb.add(t1, text="Scores")
         t1.tree.tag_configure("diff", background="#fef3c7", foreground="black")
-        metrics = [("Total score (higher = better)", "total", 2), ("BV score F&I", "bvF", 2),
-                   ("BV score GRG", "bvG", 2), ("Angle penalties", "geom", 1),
-                   ("H···H + cone penalties", "hh", 0), ("Red H···H (< %.2f Å)" % s.hh_red, "red", None),
+        metrics = [("Total score (higher = better)", "total", 2), ("BV score F&I", "bvF", 3),
+                   ("BV score GRG", "bvG", 3), ("Angle penalties", "geom", 2),
+                   ("H···H + cone penalties", "hh", 1), ("Red H···H (< %.2f Å)" % s.hh_red, "red", None),
                    ("Moderate H···H (%.2f–%.2f Å)" % (s.hh_red, s.hh_mod), "mod", None),
                    ("H···H < %.2f Å" % s.hh_severe, "sev", None), ("Cone violations", "cone", None),
                    ("Disorder conflicts", "dis", None), ("Max outside F&I band (vu)", "maxF", 3),
-                   ("Max |Δ| GRG (vu)", "maxG", 3), ("H per cell", "h_cell", 2)]
+                   ("Max |Δ| GRG (vu)", "maxG", 3), ("H per cell", "h_cell", 2),
+                   ("Donors (occupancy-weighted; scores per donor)", "n_donor", 2)]
         for lab, key, nd in metrics:
             vals = [d["ev"].get(key, 0) for d in data]
             txt = [(_fmt(v, nd) if nd is not None else str(int(v))) for v in vals]
             tag = ("diff",) if len(set(txt)) > 1 else ()
             t1.tree.insert("", "end", values=[lab] + txt, tags=tag)
-        nd_ = [sum(1 for i in donors if (ref["don"].get(i) or (None,))[0] != (d["don"].get(i) or (None,))[0])
-               for d in data]
+        nd_ = [sum(1 for i in donors if hb(ref["don"].get(i)) != hb(d["don"].get(i))) for d in data]
         t1.tree.insert("", "end", values=["Donors with other H-bonds than %s" % ref["name"]] + [str(x) for x in nd_])
 
         # ---- H-bonds per donor
@@ -3732,12 +4431,12 @@ class HBondApp:
             t2.clear()
             for i in donors:
                 cells = [d["don"].get(i) for d in data]
-                keys = {c[0] if c else None for c in cells}
+                keys = {hb(c) for c in cells}
                 if only.get() and len(keys) <= 1:
                     continue
                 tags = (("diff",) if len(keys) > 1 else ()) + (("pen",) if any(c and c[3] < -0.05 for c in cells)
                                                                 else ())
-                t2.tree.insert("", "end", tags=tags, values=[st.atoms[i].label] + [c[1] if c else "—" for c in cells])
+                t2.tree.insert("", "end", tags=tags, values=[i] + [c[1] if c else "—" for c in cells])
         ttk.Checkbutton(f2, text="Only donors that differ", variable=only, command=fill2).pack(anchor="w")
         t2.pack(fill="both", expand=True)
         ttk.Label(f2, text="Acceptor (symmetry code if not x,y,z), A1–D–A2 angle, ⚠ = angle penalty "
@@ -3753,16 +4452,22 @@ class HBondApp:
         t3 = ScrolledTree(f3, c3, height=18)
         t3.tree.tag_configure("diff", background="#fef3c7", foreground="black")
         t3.tree.tag_configure("bad", background="#fecaca", foreground="black")
+        idx_of = [{a.label: k for k, a in enumerate(d["st"].atoms)} for d in data]
         for i, a in enumerate(st.atoms):
             if not ref["ev"]["r"]["anion"][i]:
                 continue
             vals, outs = [a.label, bv.cls[i] or bv.roles[i]], []
-            for d in data:
+            for d, ix in zip(data, idx_of):
+                j = ix.get(a.label)                 # the same site in that scheme's analysis
                 r = d["ev"]["r"]
-                o = float(r["outF"][i])
+                if j is None or not r["anion"][j]:
+                    vals += ["—", "—"]
+                    continue
+                o = float(r["outF"][j])
                 outs.append(o)
-                vals += ["%.3f%s" % (r["totF"][i], (" ▲%.2f" % o) if o > 0.0005 else ""), "%+.3f" % r["devG"][i]]
-            tags = ("bad",) if max(outs) >= 0.15 else (("diff",) if len({round(x, 3) for x in outs}) > 1 else ())
+                vals += ["%.3f%s" % (r["totF"][j], (" ▲%.2f" % o) if o > 0.0005 else ""), "%+.3f" % r["devG"][j]]
+            tags = ("bad",) if outs and max(outs) >= 0.15 else (("diff",) if len({round(x, 3) for x in outs}) > 1
+                                                                 else ())
             t3.tree.insert("", "end", tags=tags, values=vals)
         t3.pack(fill="both", expand=True)
         ttk.Label(f3, text="F&I Σ (▲ = amount outside the target band), GRG Δ = GRG sum − ideal. Red rows: "
@@ -3776,16 +4481,16 @@ class HBondApp:
         t4.tree.tag_configure("mod", background="#fed7aa", foreground="black")
         for d in data:
             lb = d["labels"]
-            geo = [c for c in d["ev"]["contacts"] if hc.contact_is_geometry(st, c)]
+            geo = [c for c in d["ev"]["contacts"] if hc.contact_is_geometry(d["st"], c)]
             for c in sorted(geo, key=lambda c: c[2]):
-                kind = "red" if c[2] < s.hh_red else "mod"
+                kind = "red" if c[2] < d["s"].hh_red else "mod"
                 t4.tree.insert("", "end", tags=(kind,), values=(
                     d["name"], "%s%s – %s%s" % (lb.get(id(c[0]), "H"), "" if c[0].located else "*",
                                                 lb.get(id(c[1]), "H"), "" if c[1].located else "*"),
                     "%.2f Å" % c[2], "red" if kind == "red" else "moderate (sliding penalty)"))
             for h, w, an_, half in d["ev"].get("cones", []):
                 t4.tree.insert("", "end", tags=("red",), values=(
-                    d["name"], "%s → cone of %s" % (lb.get(id(h), "H"), st.atoms[w].label),
+                    d["name"], "%s → cone of %s" % (lb.get(id(h), "H"), d["st"].atoms[w].label),
                     "%.1f° < %.1f°" % (an_, half), "acceptor-cone violation"))
             if not geo and not d["ev"].get("cones"):
                 t4.tree.insert("", "end", values=(d["name"], "none", "", ""))
@@ -3800,8 +4505,9 @@ class HBondApp:
                                   hc.scheme_summary(st, self.res, self.res.schemes[int(d["name"][1:]) - 1]),
                                   tag=("cif",) if nm.startswith("H in CIF") else ())
             self.nb.select(TAB_REFINE)
-        ttk.Button(bar, text="Add all to Refinement comparison", command=to_cmp).pack(side="left")
-        schemes_only = [d for d in data if d["name"].startswith("#")]
+        if current:                     # (only for schemes of the current analysis)
+            ttk.Button(bar, text="Add all to Refinement comparison", command=to_cmp).pack(side="left")
+        schemes_only = [d for d in data if d["name"].startswith("#")] if current else []
         if len(schemes_only) >= 2:
             accent_button(bar, "  Combine into disordered scheme...  ",
                           lambda: self._combine_dialog(win, schemes_only), self.bold).pack(side="left", padx=8)
@@ -3886,6 +4592,7 @@ class HBondApp:
             else:
                 self.cmpt.tree.selection_set(str(k))
                 self.cmpt.tree.see(str(k))
+            self._ref_source(CMP_SRC_ENTRY)            # 'Refine' refines exactly this entry
         self.nb.select(TAB_REFINE)
 
     # ============================================================== refinement
@@ -3895,10 +4602,11 @@ class HBondApp:
         if not tag:
             tag = ("red",) if ev["red"] else (("mod",) if ev["mod"] else ())
         self.cmpt.tree.insert("", "end", iid=str(k), tags=tag, values=(
-            name, _fmt(ev["total"], 2), _fmt(ev["bvF"], 2), _fmt(ev["bvG"], 2), _fmt(ev["geom"], 1),
-            _fmt(ev["hh"], 0), ev["red"], ev["mod"], ev["sev"], ev.get("cone", 0), ev.get("dis", 0),
+            name, _fmt(ev["total"], 2), _fmt(ev["bvF"], 3), _fmt(ev["bvG"], 3), _fmt(ev["geom"], 2),
+            _fmt(ev["hh"], 1), ev["red"], ev["mod"], ev["sev"], ev.get("cone", 0), ev.get("dis", 0),
             _fmt(ev["maxF"]), _fmt(ev["maxG"]),
             _fmt(ev["h_cell"], 2), info))
+        self.cmpt.resort()
         self.cmpt.tree.selection_set(str(k))
         self.cmpt.tree.see(str(k))
 
@@ -3934,26 +4642,39 @@ class HBondApp:
         except ValueError as e:
             messagebox.showerror("Invalid settings", str(e))
             return
-        if self.res is None or not self.res.schemes:
+        if self.st is None:
             return
-        if s.refine_auto_pick:
-            r = hc.pick_for_refinement(self.res)
-            self.sch.tree.selection_set(str(r))
-            self.sch.tree.see(str(r))
+        entry = None
+        if self.cmp_src.get() == CMP_SRC_ENTRY:        # refine an entry of the list (e.g. a stored scheme)
+            entry = self.selected_cmp()
+            if entry is None:
+                messagebox.showinfo(APP_NAME, "Select an entry in the list below first.")
+                return
+            r = None
         else:
-            r = self.selected_scheme()
-        if r is None:
-            messagebox.showinfo(APP_NAME, "Select a scheme on the Schemes tab first.")
-            return
+            if self.res is None or not self.res.schemes:
+                return
+            if s.refine_auto_pick:
+                r = hc.pick_for_refinement(self.res)
+                self.sch.tree.selection_set(str(r))
+                self.sch.tree.see(str(r))
+            else:
+                r = self.selected_scheme()
+            if r is None:
+                messagebox.showinfo(APP_NAME, "Select a scheme on the Schemes tab first.")
+                return
         if self._bg_thread is not None and self._bg_thread.is_alive():
             return
         mode_lab = self.ref_mode.get()
         mode = REFINE_MODES[mode_lab]
-        hs = hc.scheme_hatoms(self.res, self.res.schemes[r])
         st, bv, params = self.st, self.bv, self.params
-        ev0 = hc.evaluate_hset(st, bv, hs, self.s, params)
-        if not any(c["name"] == "Scheme #%d" % (r + 1) for c in self.cmp):
-            self._add_cmp("Scheme #%d" % (r + 1), hs, ev0, hc.scheme_summary(st, self.res, self.res.schemes[r]))
+        if entry is not None:
+            hs, what = list(entry["hs"]), "'%s'" % entry["name"]
+        else:
+            hs, what = hc.scheme_hatoms(self.res, self.res.schemes[r]), "scheme #%d" % (r + 1)
+            ev0 = hc.evaluate_hset(st, bv, hs, self.s, params)
+            if not any(c["name"] == "Scheme #%d" % (r + 1) for c in self.cmp):
+                self._add_cmp("Scheme #%d" % (r + 1), hs, ev0, hc.scheme_summary(st, self.res, self.res.schemes[r]))
         box = {}
         self._ref_evals = 0
 
@@ -3973,7 +4694,7 @@ class HBondApp:
 
         def poll():
             if self._bg_thread.is_alive():
-                self.ref_status.set("Refining scheme #%d (%s)... %d evaluations" % (r + 1, mode_lab, self._ref_evals))
+                self.ref_status.set("Refining %s (%s)... %d evaluations" % (what, mode_lab, self._ref_evals))
                 self.root.after(150, poll)
                 return
             self.root.config(cursor="")
@@ -3983,7 +4704,7 @@ class HBondApp:
                 return
             rs = box["rs"]
             if not rs.donors:
-                self.ref_status.set("Nothing to refine in scheme #%d for mode '%s'." % (r + 1, mode_lab))
+                self.ref_status.set("Nothing to refine in %s for mode '%s'." % (what, mode_lab))
                 return
             ev = hc.evaluate_hset(st, bv, rs.hs, self.s, params)
             dhc = getattr(rs, "dh_changes", {}) or {}
@@ -3994,16 +4715,25 @@ class HBondApp:
             info = ", ".join("%s %.1f°%s%s" % (st.atoms[i].label, rs.rotations[i],
                                                (" (H–D–H %+.1f°)" % rs.scissors[i]) if abs(rs.scissors.get(i, 0)) > 0.05
                                                else "", _dh(i)) for i in rs.donors)
-            new_name = "Scheme #%d refined (%s, ≤%g°%s%s)" % (r + 1, mode, rs.max_deg,
-                                                             ", D–H ±%g Å" % s.refine_dh_range if s.refine_dh else "",
-                                                             ", auto-picked" if s.refine_auto_pick else "")
+            new_name = "%s refined (%s, ≤%g°%s%s)" % (
+                entry["name"] if entry is not None else "Scheme #%d" % (r + 1), mode, rs.max_deg,
+                ", D–H ±%g Å" % s.refine_dh_range if s.refine_dh else "",
+                ", auto-picked" if s.refine_auto_pick and entry is None else "")
             self._add_cmp(new_name, rs.hs, ev, info + "  | LSQ %.1f → %.1f" % (rs.e_start, rs.e_end))
-            self.ref_status.set("Refined scheme #%d: %d donor(s), least-squares sum %.1f → %.1f (%d evaluations)."
-                                % (r + 1, len(rs.donors), rs.e_start, rs.e_end, rs.evals))
+            self.ref_status.set("Refined %s: %d donor(s), least-squares sum %.1f → %.1f (%d evaluations)."
+                                % (what, len(rs.donors), rs.e_start, rs.e_end, rs.evals))
             self.nb.select(TAB_REFINE)
-            self._subs_follow_refine(r, new_name)
+            if r is not None:
+                self._subs_follow_refine(r, new_name)
 
         self.root.after(150, poll)
+
+    def _ref_source(self, src):
+        """What 'Refine' (and 'Adjust...') works on: the Schemes-tab selection or the selected list entry."""
+        if hasattr(self, "cmp_src") and self.cmp_src.get() != src:
+            self.cmp_src.set(src)
+            if hasattr(self, "ref_status"):
+                self.ref_status.set("Refine now works on %s." % src)
 
     def selected_cmp(self):
         sel = self.cmpt.tree.selection()
@@ -4043,6 +4773,428 @@ class HBondApp:
         self.table_src.set("refine")
         self.refresh_table()
         self.nb.select(TAB_TABLE)
+
+    # ============================================================== stored schemes
+    def _build_stored_tab(self):
+        tab = ttk.Frame(self.nb, padding=4)
+        self.nb.add(tab, text="Stored schemes")
+        ttk.Label(tab, foreground="#555", wraplength=1180, justify="left", text=(
+            "Schemes kept for later. Right-click a scheme on the Schemes, Refinement or Subschemes tab (or the "
+            "list on Finalize & CIF) and choose 'Store scheme'. Each keeps a frozen copy of the analysis it came "
+            "from - later runs, other settings or overrides do not change it - and a recipe: what that analysis "
+            "did differently from the defaults (settings, classes, valences, occupancies, roles, optimised "
+            "coordinates, refinement ...). Select one to see its BV sums and recipe; select several and Compare; "
+            "Refine ▶ / Finalize ▶ load its analysis (its settings and overrides too) and take it there. Kept in "
+            "saved analyses (File → Save analysis).")).pack(fill="x")
+        bar = ttk.Frame(tab)
+        bar.pack(fill="x", pady=4)
+        ttk.Button(bar, text="Compare", command=self.stored_compare).pack(side="left")
+        ttk.Button(bar, text="Refine ▶", command=lambda: self.stored_send("refine")).pack(side="left", padx=4)
+        ttk.Button(bar, text="Finalize ▶", command=lambda: self.stored_send("finalize")).pack(side="left")
+        ttk.Button(bar, text="Load its analysis", command=lambda: self.stored_send(None)).pack(side="left", padx=4)
+        ttk.Button(bar, text="Rename...", command=self.stored_rename).pack(side="left", padx=(12, 4))
+        ttk.Button(bar, text="Remove", command=self.stored_remove).pack(side="left")
+        self.stored_status = tk.StringVar()
+        ttk.Label(bar, textvariable=self.stored_status, foreground="#555").pack(side="left", padx=10)
+        pw = ttk.PanedWindow(tab, orient="vertical")
+        pw.pack(fill="both", expand=True)
+        self.stt = ScrolledTree(pw, [
+            ("n", "#", 36, "e"), ("name", "Name", 230, "w"), ("struct", "Structure", 190, "w"),
+            ("total", "Total score", 90, "e"), ("bvf", "BV score F&I", 95, "e"), ("bvg", "BV score GRG", 95, "e"),
+            ("geom", "Angle pen.", 80, "e"), ("hh", "H···H pen.", 80, "e"), ("red", "Red", 40, "e"),
+            ("mod", "Mod.", 45, "e"), ("sev", "<1.75", 45, "e"), ("maxf", "max outside F&I", 105, "e"),
+            ("maxg", "max |Δ| GRG", 85, "e"), ("hcell", "H/cell", 60, "e"), ("nd", "Donors", 60, "e"),
+            ("when", "Stored", 125, "w"), ("changes", "Differs from the defaults", 460, "w")],
+            height=8, selectmode="extended")
+        self.stt.make_sortable(SCORE_COLS)
+        pw.add(self.stt, weight=2)
+        self.stt.tree.tag_configure("red", background="#fecaca")
+        self.stt.tree.tag_configure("mod", background="#fed7aa")
+        self.stt.tree.bind("<<TreeviewSelect>>", lambda e: self.show_stored())
+        self.stt.tree.bind("<Button-3>", self._stored_menu)
+        det = ttk.PanedWindow(pw, orient="horizontal")
+        pw.add(det, weight=3)
+        left = ttk.Frame(det)
+        det.add(left, weight=2)
+        ttk.Label(left, text="Recipe: what this analysis did differently from the defaults", font=self.bold
+                  ).pack(anchor="w")
+        self.stored_recipe = tk.Text(left, height=12, width=56, wrap="word", relief="flat", background="#f6f6f6")
+        self.stored_recipe.pack(fill="both", expand=True)
+        self.stored_recipe.configure(state="disabled")
+        ttk.Label(left, text="Your notes (kept with the stored scheme)").pack(anchor="w", pady=(4, 0))
+        self.stored_note = tk.Text(left, height=4, width=56, wrap="word", relief="flat", background="#f6f6f6")
+        self.stored_note.pack(fill="x")
+        self.stored_note.bind("<KeyRelease>", lambda e: self._stored_save_note())
+        right = ttk.Frame(det)
+        det.add(right, weight=3)
+        self.stored_flag = tk.Label(right, text="", anchor="w", justify="left", padx=6, pady=3, wraplength=700)
+        self.stored_flag.pack(fill="x")
+        self.stored_bv = BVTable(right, height=9)
+        self.stored_bv.pack(fill="both", expand=True)
+        self._stored_cur = None
+
+    def _build_store_menus(self):
+        """Right-click 'Store scheme' on the Schemes, Refinement, Subschemes and Finalize lists."""
+        def popup(tree, items, event):
+            row = tree.identify_row(event.y)
+            if row and row not in tree.selection():
+                tree.selection_set(row)
+            m = tk.Menu(self.root, tearoff=0)
+            for lab, cmd in items:
+                if lab is None:
+                    m.add_separator()
+                else:
+                    m.add_command(label=lab, command=cmd)
+            try:
+                m.tk_popup(event.x_root, event.y_root)
+            finally:
+                m.grab_release()
+        self.sch.tree.bind("<Button-3>", lambda e: popup(self.sch.tree, [
+            ("Store scheme (selected)", self.store_from_schemes), (None, None),
+            ("Compare selected", self.compare_schemes), ("Refine ▶", self.goto_refine),
+            ("Finalize ▶", self.send_scheme)], e))
+        self.cmpt.tree.bind("<Button-3>", lambda e: popup(self.cmpt.tree, [
+            ("Store scheme (selected entry)", self.store_from_cmp), (None, None),
+            ("Finalize ▶", self.cmp_to_finalize)], e))
+        self.subt.tree.bind("<Button-3>", lambda e: popup(self.subt.tree, [
+            ("Store scheme (selected subscheme)", self.store_from_sub), (None, None),
+            ("Open as structure", lambda: self.sub_open()), ("Refine ▶", lambda: self.sub_open("refine")),
+            ("Finalize ▶", lambda: self.sub_open("finalize"))], e))
+        self.fin.tree.bind("<Button-3>", lambda e: popup(self.fin.tree, [
+            ("Store scheme (the H ticked here)", self.store_from_final)], e), add="+")
+
+    # ---- storing
+    def _frozen_ctx(self, payload):
+        """The analysis a stored scheme came from, safe from later runs: the structure (whose analysis caches a
+        new run replaces) and the scheme list are copied; settings, BV, donors and H are never changed after
+        a run and are shared. Stored schemes of one run share one copy."""
+        import copy
+        st, s, bv, loc_h, donors, res, located, loc_all = payload
+        memo = getattr(self, "_frozen", {})
+        self._frozen = memo
+        key = (id(st), id(res), id(bv))
+        hit = memo.get(key)
+        if hit is not None and hit[0] is st and hit[1] is res:
+            return hit[2]
+        st2 = copy.copy(st)
+        res2 = copy.copy(res) if res is not None else None
+        if res2 is not None:
+            res2.st = st2
+            res2.schemes = list(res.schemes)
+        ctx = (st2, copy.copy(s), bv, loc_h, donors, res2, located, loc_all)
+        self._frozen = {key: (st, res, ctx)}          # remember only the latest analysis
+        return ctx
+
+    def _settings_changes(self, inputs):
+        """'label value (default x)' for every input that differs from the defaults (refinement inputs are
+        described by the refined entry's name instead)."""
+        out = []
+        if not inputs:
+            return out
+        defaults = self.default_inputs()
+        skip = {"consolidate_schemes", "angle_radius", "refine_mode"}
+        for k, v in inputs.items():
+            if k in skip or k.startswith("refine_") or k not in defaults:
+                continue
+            d = defaults[k]
+            try:
+                same = abs(float(v) - float(d)) < 1e-9
+            except (TypeError, ValueError):
+                same = str(v).strip().lower() == str(d).strip().lower()
+            if not same:
+                lab = self.var_labels.get(k, {"rank_by": "Rank by", "show_impossible": "Show impossible configurations",
+                                                "ignore_located": "Ignore located H",
+                                                "disorder_mode": "Disordered water/OH",
+                                                "mix_balance": "Mixed valence: charge balance",
+                                                "grg_norm_located": "GRG: located H at D–H (GRG)"}.get(
+                    k, k.replace("_", " ")))
+                out.append("%s = %s (default %s)" % (lab, v, d))
+        return out
+
+    def _recipe(self, ctx, source):
+        """(recipe lines, one-line summary of the changes) of a stored scheme's analysis."""
+        st, s, bv, _loc_h, _donors, res, _located, _loc_all = ctx
+        meta = getattr(res, "meta", None) or {}
+        lines, short = ["Structure: %s" % st.title, "Scheme: %s" % source], []
+        if getattr(st, "optimized", None):
+            lines.append("Atom coordinates OPTIMISED (%d sites moved%s)" % (
+                len(st.optimized), ("; " + st.opt_note) if getattr(st, "opt_note", "") else ""))
+            short.append("optimised coordinates")
+        if getattr(st, "sub_parent", None):
+            lines.append("Subscheme %s of %s (ordered P1 arrangement%s)" % (
+                getattr(st, "sub_number", "?"), st.sub_parent,
+                (": " + st.sub_source) if getattr(st, "sub_source", "") else ""))
+            short.append("subscheme")
+        occ = getattr(st, "occ_set", None) or {}
+        if occ:
+            lines.append("Occupancies set: " + "; ".join("%s %.3f → %s" % (lab, a, self._frac_text(b))
+                                                         for lab, (a, b) in occ.items()))
+            short.append("occupancies: " + ", ".join(occ))
+        sett = self._settings_changes(meta.get("inputs"))
+        if sett:
+            lines.append("Settings: " + "; ".join(sett))
+            short.append("%d setting(s)" % len(sett))
+        lab = lambda i: st.atoms[i].label if 0 <= i < len(st.atoms) else str(i)    # noqa: E731
+        cls_set = sorted(getattr(bv, "cls_manual", ()) or ())
+        if cls_set:
+            lines.append("Classes set: " + "; ".join("%s → %s" % (lab(i), bv.cls[i]) for i in cls_set))
+            short.append("classes: " + ", ".join(lab(i) for i in cls_set))
+        vals = meta.get("valences") or {}
+        if vals:
+            def vtxt(sp):
+                return ("%d+" % sp["v"]) if "v" in sp else ("average %+.2f" % sp["avg"]) if "avg" in sp else \
+                    ("mixed %d+/%d+" % tuple(sp["mix"]) if sp.get("mix") else "mixed (best fit)")
+            lines.append("Valences set: " + "; ".join("%s → %s (now %s)" % (
+                lab(i), vtxt(sp), _val_text(bv.valence.get(i), "cation")) for i, sp in sorted(vals.items())))
+            short.append("valences: " + ", ".join(lab(i) for i in sorted(vals)))
+        elif getattr(bv, "val_manual", None):
+            lines.append("Valences set: " + ", ".join(lab(i) for i in sorted(bv.val_manual)))
+        roles = {i: r for i, r in (getattr(bv, "hrole", {}) or {}).items() if r and r != "normal"}
+        if roles:
+            why = meta.get("role_reason") or {}
+            lines.append("H-bond roles: " + "; ".join("%s %s%s" % (
+                lab(i), ROLE_TEXT.get(r, r), (" (%s)" % why[i]) if i in why else
+                (" (set by hand)" if i in (meta.get("roles") or {}) else " (automatic: disorder setting)"))
+                for i, r in sorted(roles.items())))
+            short.append("roles: " + ", ".join(lab(i) for i in sorted(roles)))
+        bonds = meta.get("bonds") or {}
+        if bonds:
+            lines.append("Bonds included/excluded by hand: %d (%s)" % (len(bonds), ", ".join(
+                sorted({lab(i) for (i, _k) in bonds}))))
+            short.append("%d bond override(s)" % len(bonds))
+        if getattr(s, "norm_donors", False):
+            lines.append("Scores per donor: penalties ÷ %.2f (donor sites' occupancies added up)" %
+                         hc.donor_count(st, bv))
+        if not meta:
+            lines.append("(settings / overrides of this analysis were not recorded - it was run before they were "
+                         "kept, or it is a subscheme analysis)")
+        if len(lines) == 2 + (1 if getattr(s, "norm_donors", False) else 0) and meta:
+            lines.append("Everything else as the default analysis.")
+        return lines, ("; ".join(short) or "defaults")
+
+    def store_scheme(self, name, hs, ev, payload, source):
+        """Keep a scheme with (a frozen copy of) the analysis it came from and its recipe."""
+        ctx = self._frozen_ctx(payload)
+        lines, short = self._recipe(ctx, source)
+        meta = getattr(ctx[5], "meta", None) or {}
+        names = {e["name"] for e in self.stored}
+        base, k = name, 2
+        while name in names:
+            name = "%s (%d)" % (base, k)
+            k += 1
+        self.stored.append({"name": name, "hs": list(hs), "ev": ev, "ctx": ctx, "source": source,
+                            "recipe": lines, "changes": short, "note": "", "meta": meta,
+                            "when": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+        self._fill_stored(select=len(self.stored) - 1)
+        self.status_var.set("Stored '%s' - see the Stored schemes tab." % name)
+
+    def store_from_schemes(self):
+        if self.res is None or not self.res.schemes:
+            return
+        rows = sorted(int(x) for x in self.sch.tree.selection()) or [0]
+        payload = self._payload()
+        for r in rows:
+            sc = self.res.schemes[r]
+            hs = hc.scheme_hatoms(self.res, sc)
+            ev = hc.evaluate_hset(self.st, self.bv, hs, self.s, self.params)
+            self.store_scheme("%s - scheme #%d" % (self.st.name, r + 1), hs, ev, payload,
+                              "scheme #%d of the search: %s" % (r + 1, hc.scheme_summary(self.st, self.res, sc)))
+
+    def store_from_cmp(self):
+        e = self.selected_cmp()
+        if e is None:
+            messagebox.showinfo(APP_NAME, "Select an entry in the Refinement list first.")
+            return
+        self.store_scheme("%s - %s" % (self.st.name, e["name"]), e["hs"], e["ev"], self._payload(),
+                          "Refinement entry '%s'%s" % (e["name"], (": " + e["info"]) if e.get("info") else ""))
+
+    def store_from_final(self):
+        if self.st is None:
+            return
+        hs = self.final_hatoms()
+        if not hs:
+            messagebox.showinfo(APP_NAME, "Nothing is ticked on the Finalize tab.")
+            return
+        ev = hc.evaluate_hset(self.st, self.bv, hs, self.s, self.params)
+        src = getattr(self, "_fin_src", "") or "chosen by hand"
+        self.store_scheme("%s - Finalize (%s)" % (self.st.name, src), hs, ev, self._payload(),
+                          "Finalize selection (%s)" % src)
+
+    def store_from_sub(self):
+        import copy
+        rows = self._sub_selected_rows()
+        if not rows or self.subs is None:
+            messagebox.showinfo(APP_NAME, "Select a subscheme first.")
+            return
+        for n in rows:
+            e = self._sub_eval_row(n)
+            if e is None:
+                continue
+            g, _m = self._sub_row(n)
+            st1 = copy.copy(e["st"])
+            st1.tag = " [subscheme %d]" % (n + 1)
+            st1.sub_number = n + 1
+            st1.sub_source = self.subs.get("source", "")
+            s = self.subs.get("settings", self.s)
+            located = hc.located_hbonds(st1, env_radius=s.env_radius, **self.located_args(s))
+            payload = (st1, s, e["bv"], e["loc"], e["donors"], e["res"], located, e["loc_all"])
+            self.store_scheme("%s - subscheme %d" % (self.st.name, n + 1), e["hs"], e["ev"], payload,
+                              "subscheme %d (%s; occupied: %s)%s" % (
+                                  n + 1, self.subs.get("source", "?"), g["members"][0].get("desc") or "-",
+                                  "" if g["valid"] else " - INVALID: " + "; ".join(g["reasons"][:3])))
+
+    def _payload(self):
+        return (self.st, self.s, self.bv, self.loc_h, self.donors, self.res, self.located, self.loc_all)
+
+    # ---- the tab
+    def _fill_stored(self, select=None):
+        self.stt.clear()
+        for k, e in enumerate(self.stored):
+            ev = e["ev"]
+            tag = ("red",) if ev.get("red") else (("mod",) if ev.get("mod") else ())
+            self.stt.tree.insert("", "end", iid=str(k), tags=tag, values=(
+                k + 1, e["name"], e["ctx"][0].title, _fmt(ev["total"], 2), _fmt(ev["bvF"], 3), _fmt(ev["bvG"], 3),
+                _fmt(ev["geom"], 2), _fmt(ev["hh"], 1), int(ev.get("red", 0)), int(ev.get("mod", 0)),
+                int(ev.get("sev", 0)), _fmt(ev.get("maxF")), _fmt(ev.get("maxG")), _fmt(ev.get("h_cell"), 2),
+                _fmt(ev.get("n_donor", 1.0), 2), e["when"], e.get("changes", "")))
+        self.stt.resort()
+        if select is not None and self.stt.tree.exists(str(select)):
+            self.stt.tree.selection_set(str(select))
+            self.stt.tree.see(str(select))
+        elif not self.stored:
+            self._stored_cur = None
+            self.stored_bv.clear()
+            self._set_text(self.stored_recipe, "")
+            self.stored_note.delete("1.0", "end")
+            self.stored_flag.configure(text="", background=self.root.cget("background"))
+
+    def _set_text(self, w, text):
+        w.configure(state="normal")
+        w.delete("1.0", "end")
+        w.insert("1.0", text)
+        w.configure(state="disabled")
+
+    def _stored_selected(self):
+        return [self.stored[int(x)] for x in self.stt.tree.selection() if int(x) < len(self.stored)]
+
+    def show_stored(self):
+        sel = self._stored_selected()
+        if not sel:
+            return
+        e = sel[0]
+        self._stored_cur = e
+        st, s, bv = e["ctx"][0], e["ctx"][1], e["ctx"][2]
+        labels = hc.label_hydrogens(st, e["hs"])
+        self.stored_bv.fill(st, bv, e["hs"], s, self.params, labels)
+        self._flag_box(self.stored_flag, e["ev"]["contacts"], labels, e["hs"], st=st)
+        self._set_text(self.stored_recipe, "\n".join("• " + x for x in e["recipe"]) +
+                       "\n\nStored %s." % e["when"])
+        self.stored_note.delete("1.0", "end")
+        self.stored_note.insert("1.0", e.get("note", ""))
+
+    def _stored_save_note(self):
+        if self._stored_cur is not None:
+            self._stored_cur["note"] = self.stored_note.get("1.0", "end-1c")
+
+    def _stored_menu(self, event):
+        row = self.stt.tree.identify_row(event.y)
+        if row and row not in self.stt.tree.selection():
+            self.stt.tree.selection_set(row)
+        m = tk.Menu(self.root, tearoff=0)
+        for lab, cmd in (("Compare selected", self.stored_compare), ("Refine ▶", lambda: self.stored_send("refine")),
+                         ("Finalize ▶", lambda: self.stored_send("finalize")),
+                         ("Load its analysis", lambda: self.stored_send(None)), (None, None),
+                         ("Rename...", self.stored_rename), ("Remove", self.stored_remove)):
+            if lab is None:
+                m.add_separator()
+            else:
+                m.add_command(label=lab, command=cmd)
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+
+    def stored_compare(self):
+        sel = self._stored_selected()
+        if len(sel) < 2:
+            messagebox.showinfo(APP_NAME, "Select two or more stored schemes (Ctrl+click / Shift+click) to compare.")
+            return
+        self._compare_window([{"name": e["name"], "hs": e["hs"], "st": e["ctx"][0], "bv": e["ctx"][2],
+                               "s": e["ctx"][1], "ev": e["ev"]} for e in sel[:12]])
+
+    def stored_rename(self):
+        from tkinter import simpledialog
+        sel = self._stored_selected()
+        if not sel:
+            return
+        new = simpledialog.askstring(APP_NAME, "New name:", initialvalue=sel[0]["name"], parent=self.root)
+        if new and new.strip():
+            sel[0]["name"] = new.strip()
+            self._fill_stored(select=self.stored.index(sel[0]))
+
+    def stored_remove(self):
+        sel = self._stored_selected()
+        if not sel or not messagebox.askyesno(APP_NAME, "Remove %d stored scheme(s)?" % len(sel)):
+            return
+        self.stored = [e for e in self.stored if not any(e is x for x in sel)]
+        self._fill_stored()
+
+    def stored_send(self, where):
+        """Make the stored scheme's analysis the current one (its structure, settings, overrides and results as
+        they were), then put the scheme in the Refinement list ('refine') or on Finalize ('finalize')."""
+        import copy
+        sel = self._stored_selected()
+        if not sel:
+            messagebox.showinfo(APP_NAME, "Select a stored scheme first.")
+            return
+        e = sel[0]
+        st0, s, bv, loc_h, donors, res, located, loc_all = e["ctx"]
+        if self._worker is not None and self._worker.is_alive():
+            return
+        st = copy.copy(st0)                      # a working copy: new runs must not touch the stored one
+        res2 = copy.copy(res) if res is not None else None
+        if res2 is not None:
+            res2.st = st
+            res2.schemes = list(res.schemes)
+        base = getattr(st, "_occ_base", None) or st    # the structure as loaded (set occupancies: its original)
+        self._snapshot_current()
+        titles = [x.title for x in self.structures]
+        if st.title not in titles:
+            self.structures.append(base)
+        self.struct_box.configure(values=[x.title for x in self.structures], state="readonly")
+        self.struct_var.set(st.title)
+        meta = e.get("meta") or {}
+        if meta.get("inputs"):
+            self.set_inputs(meta["inputs"])
+        t = st.title
+        for store, k in ((self.class_overrides, "classes"), (self.valence_overrides, "valences"),
+                         (self.role_overrides, "roles"), (self.role_reason, "role_reason"),
+                         (self.occ_overrides, "occ")):
+            if k in meta:
+                store[t] = dict(meta[k])
+        if "bonds" in meta:
+            self.overrides[t] = dict(meta["bonds"])
+        self.clear_all()
+        self._clear_pending()
+        self._set_info(base)
+        self._apply_payload((st, s, bv, loc_h, donors, res2, located, loc_all))
+        self.subs = None
+        self._fill_subs()
+        hs = list(e["hs"])
+        what = "Loaded the analysis of stored scheme '%s' (%s)" % (e["name"], e.get("changes", ""))
+        if where == "refine":
+            self._add_cmp(e["name"], hs, e["ev"], "stored scheme: " + e["source"])
+            self.cmp_src.set(CMP_SRC_ENTRY)
+            self.nb.select(TAB_REFINE)
+            what += " - it is selected in the Refinement list: press Refine."
+        elif where == "finalize":
+            self.load_hatoms(hs, "stored scheme '%s'" % e["name"])
+            self.nb.select(TAB_FINAL)
+            what += " - its H are on Finalize & CIF."
+        else:
+            self.nb.select(TAB_SCHEMES)
+            what += " - its settings and overrides are in place; Run analysis repeats it."
+        self.status_var.set(what)
 
     # ========================================================== scheme builder
     def bv_step(self):
@@ -4235,7 +5387,7 @@ class HBondApp:
             self.struct_var.set(st2.title)
             self.on_structure_change()
             win.destroy()
-            self.run_btn.configure(state="normal")
+            self._set_run_state("normal")
             self.run()                               # analyse the optimized structure straight away
             self.status_var.set("Analysing the optimized structure (%s) ... its CIF / SHELXL output is named "
                                 "<name>_optimized_hypothetical / _optimized_HydroGEN." % note)
@@ -4252,29 +5404,385 @@ class HBondApp:
         if self.theme.get() == "dark":
             self.apply_theme()
 
-    def _copy_overrides(self, src, dst):
+    def _copy_overrides(self, src, dst, idx=None):
         """Copy the hand-made choices of structure src (classes, valences / site mixing, H-bond roles, bond
         inclusions) to structure dst with the same sites (e.g. its optimized copy). Bond overrides are
-        matched to the same neighbour in dst (positions may have moved slightly)."""
+        matched to the same neighbour in dst (positions may have moved slightly). idx: {src site: dst site}
+        when the numbering differs (sites missing from it are dropped)."""
+        m = (lambda i: idx.get(i)) if idx is not None else (lambda i: i)
         for store in (self.class_overrides, self.valence_overrides, self.role_overrides, self.role_reason):
             if store.get(src.title):
-                store[dst.title] = dict(store[src.title])
+                store[dst.title] = {m(i): v for i, v in store[src.title].items() if m(i) is not None}
         ov = self.overrides.get(src.title)
         if not ov:
             return
         env_s = src.environment(self.s.env_radius if self.s else 6.0)
         env_d = dst.environment(self.s.env_radius if self.s else 6.0)
         new = {}
-        for (i, key), state in ov.items():
-            nb0 = next((nb for nb in env_s[i] if nb.key == key), None)
-            if nb0 is None:
+        for (i0, key), state in ov.items():
+            nb0 = next((nb for nb in env_s[i0] if nb.key == key), None)
+            i, j = m(i0), m(nb0.j) if nb0 is not None else None
+            if nb0 is None or i is None or j is None:
                 continue
-            cand = [nb for nb in env_d[i] if nb.j == nb0.j and nb.op == nb0.op and nb.shift == nb0.shift]
+            cand = [nb for nb in env_d[i] if nb.j == j and nb.op == nb0.op and nb.shift == nb0.shift]
             if cand:
                 nb1 = min(cand, key=lambda nb: sum((nb.vec[k] - nb0.vec[k]) ** 2 for k in range(3)))
                 new[(i, nb1.key)] = state
         if new:
             self.overrides[dst.title] = new
+
+    # ======================================================== strip & re-search
+    STRIP_GEOM = ("da_min", "da_max", "cone_angle", "adc_pass_angle", "geom_dh_length", "hdh_angle",
+                  "adc_soft_angle", "adc_hard_angle", "acc_cone_factor", "pair_min_angle", "pair_hard_angle",
+                  "pair_max_angle", "pair_max_hard", "hh_red", "hh_mod", "hh_severe", "h_min_cation", "h_min_anion",
+                  "max_options", "keep_schemes")
+
+    def strip_dialog(self, src=None):
+        """Strip & re-search: choose the badly fitting sites of a scheme (outside a BV band, edited by hand), strip
+        the H on them and the H that donate to them, keep the rest as located H and search again - the result
+        is a new structure '<title> [partial n]' with all the usual tabs."""
+        if self.st is None or self.bv is None:
+            messagebox.showinfo(APP_NAME, "Run the analysis first.")
+            return
+        w0 = getattr(self, "_strip", None)
+        if w0 is not None and w0["win"].winfo_exists():
+            if src:
+                w0["src"].set(src)
+            w0["win"].deiconify()
+            w0["win"].lift()
+            w0["evaluate"]()
+            return
+        win = tk.Toplevel(self.root)
+        win.title("%s - Strip & re-search" % APP_NAME)
+        win.geometry("1240x780")
+        ico = _resource("HydroGEN.ico")
+        if ico:
+            try:
+                win.iconbitmap(ico)
+            except tk.TclError:
+                pass
+        st_ = {"hs": None, "fit": [], "chosen": set(), "manual": {}, "plan": {}, "st": None, "bv": None,
+               "labels": {}, "hyp": []}
+        ttk.Label(win, padding=(8, 6, 8, 0), foreground="#555", wraplength=1200, justify="left", text=(
+            "1. Choose the source scheme and press Evaluate: the sites outside the BV band are chosen. Add or remove "
+            "sites (double-click or the buttons). 2. The H on the chosen sites and the H that donate to them are "
+            "stripped (right list; double-click an H to keep / strip it by hand). 3. 'Strip & search' keeps the "
+            "other H as located H (each on its H-bond) and searches only the stripped ones: the result opens as a "
+            "new structure '... [partial n]' in the Structure box, with Schemes, Refinement, Subschemes, Finalize "
+            "and export as usual (outputs list every H as hypothetical H of the original structure). Change the "
+            "geometry below and press it again, or strip further from the new scheme.")).pack(fill="x")
+        top = ttk.Frame(win, padding=(8, 6))
+        top.pack(fill="x")
+        ttk.Label(top, text="Source:").pack(side="left")
+        src_var = tk.StringVar(value=src or SUB_SRC_SCHEME)
+        src_box = ttk.Combobox(top, textvariable=src_var, state="readonly", width=46)
+        src_box.pack(side="left", padx=(3, 4))
+        add_tip("The scheme whose H are kept or stripped: the scheme selected on the Schemes tab, a Refinement "
+                "entry (e.g. an adjusted or refined scheme) or the Finalize selection - of the structure shown.",
+                src_box)
+        ttk.Button(top, text="Evaluate", command=lambda: evaluate()).pack(side="left")
+        lw = ttk.Label(top, text="BV band ±")
+        lw.pack(side="left", padx=(16, 3))
+        band_var = tk.StringVar(value=str(self.s.donor_band if self.s else 0.15))
+        be = ttk.Entry(top, textvariable=band_var, width=6)
+        be.pack(side="left")
+        ttk.Label(top, text="vu, by").pack(side="left", padx=(3, 3))
+        how_var = tk.StringVar(value={"grg": "GRG", "both": "F&I or GRG"}.get(getattr(self.s, "rank_by", "fi"),
+                                                                             "F&I"))
+        hb = ttk.Combobox(top, textvariable=how_var, values=["F&I", "GRG", "F&I or GRG"], state="readonly", width=11)
+        hb.pack(side="left")
+        add_tip("A site is chosen automatically when its BV sum with the scheme's H is further than this from its "
+                "target: F&I (sum without the site's own O–H bonds; water 0, OH 1, others |V|), GRG (with them; "
+                "|V|) or either.", lw, be, hb)
+        ttk.Button(top, text="Choose sites outside the band", command=lambda: flag()).pack(side="left", padx=6)
+        whole_var = tk.BooleanVar(value=True)
+        cb_ = ttk.Checkbutton(top, text="Strip every H of an affected donor", variable=whole_var,
+                              command=lambda: refresh())
+        cb_.pack(side="left", padx=(10, 0))
+        add_tip("On: a donor that loses one H (because it H-bonds to a chosen site) loses all its H, so its whole "
+                "geometry is searched again. Off: only the H that H-bond to a chosen site (and all H on a chosen "
+                "donor) are stripped.", cb_)
+        info_var = tk.StringVar()
+        ttk.Label(win, textvariable=info_var, padding=(8, 0), wraplength=1200, justify="left").pack(fill="x")
+
+        pw = ttk.PanedWindow(win, orient="horizontal")
+        pw.pack(fill="both", expand=True, padx=8, pady=4)
+        left = ttk.Frame(pw)
+        pw.add(left, weight=3)
+        ttk.Label(left, text="Anion sites (chosen = ✔)", font=self.bold).pack(anchor="w")
+        sites = ScrolledTree(left, [("site", "Site", 70, "w"), ("cls", "Class", 120, "w"),
+                                    ("f", "F&I Σ", 60, "e"), ("ft", "target", 55, "e"), ("fd", "ΔF&I", 60, "e"),
+                                    ("g", "GRG Σ", 60, "e"), ("gd", "ΔGRG", 60, "e"), ("ch", "Chosen", 60, "center")],
+                             height=14, selectmode="extended")
+        sites.pack(fill="both", expand=True)
+        sites.tree.tag_configure("chosen", background="#fecaca", foreground="black")
+        sb = ttk.Frame(left)
+        sb.pack(fill="x", pady=3)
+        ttk.Button(sb, text="Add selected", command=lambda: chose(True)).pack(side="left")
+        ttk.Button(sb, text="Remove selected", command=lambda: chose(False)).pack(side="left", padx=4)
+        ttk.Button(sb, text="Clear", command=lambda: (st_["chosen"].clear(), refresh())).pack(side="left")
+        right = ttk.Frame(pw)
+        pw.add(right, weight=4)
+        ttk.Label(right, text="Hypothetical H of the source scheme (strip = ✖)", font=self.bold).pack(anchor="w")
+        hlist = ScrolledTree(right, [("h", "H", 55, "w"), ("d", "Donor", 65, "w"), ("a", "Acceptor", 95, "w"),
+                                     ("da", "D···A", 55, "e"), ("ang", "D–H···A", 60, "e"),
+                                     ("strip", "Strip", 45, "center"), ("why", "Why", 230, "w")],
+                             height=14, selectmode="extended")
+        hlist.pack(fill="both", expand=True)
+        hlist.tree.tag_configure("strip", background="#fecaca", foreground="black")
+        hlist.tree.tag_configure("manual", foreground="#1d4ed8")
+        hb2 = ttk.Frame(right)
+        hb2.pack(fill="x", pady=3)
+        ttk.Button(hb2, text="Strip selected", command=lambda: hand(True)).pack(side="left")
+        ttk.Button(hb2, text="Keep selected", command=lambda: hand(False)).pack(side="left", padx=4)
+        ttk.Button(hb2, text="Undo hand changes", command=lambda: (st_["manual"].clear(), refresh())).pack(side="left")
+
+        geo = ttk.LabelFrame(win, text="Search parameters (the same as in the Settings panel)", padding=6)
+        geo.pack(fill="x", padx=8)
+        d = hc.Settings()
+        keys = [k for k in self.STRIP_GEOM if k in self.vars]
+        for n, key in enumerate(keys):
+            r, c = divmod(n, 7)
+            lab = self.var_labels.get(key, key)
+            lw = ttk.Label(geo, text=lab.replace(": ", " · ", 1) if len(lab) < 34 else lab.split(": ", 1)[-1])
+            lw.grid(row=r, column=2 * c, sticky="e", padx=(8, 3), pady=1)
+            ew = ttk.Entry(geo, textvariable=self.vars[key], width=7)
+            ew.grid(row=r, column=2 * c + 1, sticky="w")
+            add_tip(PARAM_HELP.get(key, key) + "  (default %s)" % getattr(d, key), lw, ew)
+        cb_ = ttk.Checkbutton(geo, text="Show impossible configurations", variable=self.show_severe)
+        cb_.grid(row=(len(keys) - 1) // 7 + 1, column=0, columnspan=4, sticky="w", padx=(8, 0), pady=(3, 0))
+        add_tip(PARAM_HELP.get("show_severe", ""), cb_)
+
+        bar = ttk.Frame(win, padding=8)
+        bar.pack(fill="x")
+        go_btn = accent_button(bar, "  Strip & search  ", lambda: go(), self.bold)
+        go_btn.pack(side="left")
+        add_tip("Make '<title> [partial n]' with the kept H as located H and search the stripped ones with the "
+                "parameters above.", go_btn)
+        again_btn = ttk.Button(bar, text="Search this partial again", command=lambda: again())
+        again_btn.pack(side="left", padx=6)
+        add_tip("The structure shown is a partial one: run its search again with the parameters above (same kept "
+                "H).", again_btn)
+        back_btn = ttk.Button(bar, text="Back to its source structure", command=lambda: back())
+        back_btn.pack(side="left")
+        status = tk.StringVar()
+        ttk.Label(bar, textvariable=status, foreground="#555", wraplength=700, justify="left").pack(side="left",
+                                                                                                  padx=10)
+        ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
+
+        def lab(i):
+            return st_["st"].atoms[i].label
+
+        def evaluate():
+            vals = [SUB_SRC_SCHEME] + [SUB_SRC_CMP + e["name"] for e in self.cmp] + [SUB_SRC_FINAL]
+            src_box.configure(values=vals)
+            if src_var.get() not in vals:
+                src_var.set(SUB_SRC_SCHEME)
+            part = getattr(self.st, "partial_base", None) is not None if self.st is not None else False
+            again_btn.configure(state="normal" if part else "disabled")
+            back_btn.configure(state="normal" if part else "disabled")
+            st_.update(hs=None, fit=[], chosen=set(), manual={}, plan={}, hyp=[])
+            if self.st is None or self.bv is None:
+                info_var.set("No analysis for the structure shown.")
+                refresh()
+                return
+            hs, desc = self._sub_source_hs(src_var.get())
+            if hs is None:
+                info_var.set("No source: %s." % desc)
+                refresh()
+                return
+            try:
+                s = self.settings()
+            except ValueError as e:
+                info_var.set(str(e))
+                return
+            st, bv = self.st, self.bv
+            kept = getattr(st, "partial_h", None) or {}      # a partial structure: its kept H can go too
+            st_.update(hs=hs, st=st, bv=bv, desc=desc, labels=hc.label_hydrogens(st, hs),
+                       fit=hc.scheme_site_fit(st, bv, hs, s, self.params),
+                       hyp=sorted((h for h in hs if h.primary and (not h.located or h.located in kept)),
+                                  key=lambda h: (st.atoms[h.donor].label, h.cand.ordinal if h.cand else 0)))
+            st_["s"] = s
+            ev = hc.evaluate_hset(st, bv, hs, s, self.params)
+            st_["score"] = ev.get("total")
+            flag()
+
+        def flag():
+            if st_["hs"] is None:
+                return
+            try:
+                band = float(band_var.get())
+            except ValueError:
+                status.set("The band must be a number.")
+                return
+            how = {"F&I": "fi", "GRG": "grg"}.get(how_var.get(), "either")
+            st_["chosen"] = hc.misfit_sites(st_["fit"], band, how)
+            st_["manual"] = {}
+            refresh()
+
+        def chose(add):
+            for iid in sites.tree.selection():
+                (st_["chosen"].add if add else st_["chosen"].discard)(int(iid))
+            refresh()
+
+        def hand(strip):
+            for iid in hlist.tree.selection():
+                st_["manual"][int(iid)] = strip
+            refresh()
+
+        def strip_ids():
+            plan = st_["plan"]
+            out = set()
+            for k, h in enumerate(st_["hyp"]):
+                m = st_["manual"].get(k)
+                if m is True or (m is None and id(h) in plan):
+                    out.add(id(h))
+            # H generated by a donor's own site symmetry go with their partner
+            for k, (rep, _R) in hc.h_site_images(st_["st"], st_["hyp"]).items():
+                if k in out or id(rep) in out:
+                    out |= {k, id(rep)}
+            return out
+
+        def refresh():
+            ysel = sites.tree.yview()[0]
+            sites.clear()
+            hlist.clear()
+            if st_["hs"] is None:
+                status.set("")
+                go_btn.configure(state="disabled")
+                return
+            st, bv = st_["st"], st_["bv"]
+            for f in sorted(st_["fit"], key=lambda f: -max(abs(f["devF"]), abs(f["devG"]))):
+                i = f["i"]
+                ch = i in st_["chosen"]
+                sites.tree.insert("", "end", iid=str(i), tags=("chosen",) if ch else (), values=(
+                    lab(i), bv.cls[i] or "", "%.2f" % f["totF"], "%.2f" % f["cF"], "%+.2f" % f["devF"],
+                    "%.2f" % f["totG"], "%+.2f" % f["devG"], "✔" if ch else ""))
+            sites.tree.yview_moveto(ysel)
+            st_["plan"] = hc.strip_plan(st, st_["hs"], st_["chosen"], bool(whole_var.get()))
+            strip = strip_ids()
+            for k, h in enumerate(st_["hyp"]):
+                c = h.cand
+                acc = (lab(c.acceptor) + ("" if st.symop_code(c.nb.op, c.nb.shift) == "." else
+                                          "_" + st.symop_code(c.nb.op, c.nb.shift))) if c else "-"
+                m = st_["manual"].get(k)
+                why = "by hand" if m is not None else st_["plan"].get(id(h), "")
+                tags = (("strip",) if id(h) in strip else ()) + (("manual",) if m is not None else ())
+                hlist.tree.insert("", "end", iid=str(k), tags=tags, values=(
+                    st_["labels"].get(id(h), "?"), lab(h.donor), acc, "%.2f" % c.nb.d if c else "",
+                    "%.0f" % h.angle if h.angle is not None else "", "✖" if id(h) in strip else "", why))
+            n_strip = sum(1 for h in st_["hyp"] if id(h) in strip)
+            donors = sorted({lab(h.donor) for h in st_["hyp"] if id(h) in strip})
+            n_loc = sum(1 for h in st_["hs"] if h.located and h.primary)
+            info_var.set("Structure: %s.  Source: %s%s.  Chosen sites: %s.  Strip %d of %d hypothetical H (donors %s); "
+                         "keep %d as located H%s." % (
+                             st.title, st_["desc"], (" (total score %.2f)" % st_["score"])
+                             if st_.get("score") is not None else "",
+                             ", ".join(lab(i) for i in sorted(st_["chosen"], key=lab)) or "none", n_strip,
+                             len(st_["hyp"]), ", ".join(donors) or "-", len(st_["hyp"]) - n_strip,
+                             (" (+%d located in the CIF)" % n_loc) if n_loc else ""))
+            go_btn.configure(state="normal" if n_strip else "disabled")
+
+        def go():
+            if st_["hs"] is None:
+                return
+            if self.st is not st_["st"]:
+                status.set("The structure shown has changed - evaluated again; check the lists and press again.")
+                evaluate()
+                return
+            if self._worker is not None and self._worker.is_alive():
+                status.set("An analysis is running - wait for it to finish.")
+                return
+            strip = strip_ids()
+            if not strip:
+                status.set("Nothing to strip.")
+                return
+            src_st = st_["st"]
+            tag0 = getattr(src_st, "partial_tag0", None)
+            if tag0 is None:
+                tag0 = getattr(src_st, "tag", "") or ""
+            titles = {x.title for x in self.structures}
+            cur_tag = getattr(src_st, "tag", "") or ""
+            stem = src_st.title[:len(src_st.title) - len(cur_tag)] if cur_tag else src_st.title
+            n = 1
+            while stem + tag0 + " [partial %d]" % n in titles:
+                n += 1
+            names = [st_["labels"].get(id(h), "?") for h in st_["hyp"] if id(h) in strip]
+            note = "from %s of %s; stripped %d H (%s) around %s; kept %d" % (
+                st_["desc"], src_st.title, len(names), ", ".join(names),
+                ", ".join(lab(i) for i in sorted(st_["chosen"], key=lab)) or "-",
+                len(st_["hyp"]) - len(names))
+            if getattr(src_st, "partial_base", None) is not None:
+                # from a partial structure: the new one is made from the ORIGINAL structure again (its scheme
+                # mapped back), so kept H can be stripped as well and partials never nest
+                root, hs_root, _exact, idm = hc.partial_export_view(src_st, st_["hs"], with_map=True)
+                strip_root = {id(idm[k]) for k in strip if k in idm}
+                drop = src_st.partial_drop
+                p2r = {v: k for k, v in src_st.partial_map.items()}
+            else:
+                root, hs_root, strip_root, p2r = src_st, st_["hs"], strip, None
+                drop = bool(self.s.ignore_located)
+            st2 = hc.partial_structure(root, hs_root, strip_root, tag0 + " [partial %d]" % n, drop_cif_h=drop,
+                                       note=note)
+            st2.partial_tag0 = tag0
+            # hand-made classes / roles / bonds of the structure shown follow (site numbers mapped)
+            idx = st2.partial_map if p2r is None else {i: st2.partial_map[r] for i, r in p2r.items()
+                                                       if r in st2.partial_map}
+            self._copy_overrides(src_st, st2, idx)
+            self._snapshot_current()
+            self.structures.append(st2)
+            self.struct_box.configure(values=[x.title for x in self.structures], state="readonly")
+            self.struct_var.set(st2.title)
+            self.on_structure_change()
+            self._set_run_state("normal")
+            self.run()
+            status.set("Searching %s ... (%s). Its schemes appear on the Schemes tab; this window then shows its "
+                       "scheme #1 to strip further." % (st2.title, note))
+
+        def again():
+            if getattr(self.current_structure(), "partial_base", None) is None:
+                return
+            self.run()
+            status.set("Searching %s again with the parameters above ..." % self.current_structure().title)
+
+        def back():
+            par = getattr(self.st, "partial_of", None)
+            x = next((x for x in self.structures if x.title == par), None)
+            if x is None:
+                status.set("Its source structure is no longer loaded.")
+                return
+            self._snapshot_current()
+            self.struct_var.set(x.title)
+            self.on_structure_change()
+            evaluate()
+
+        sites.tree.bind("<Double-1>", lambda e: (
+            st_["chosen"].symmetric_difference_update({int(sites.tree.focus())}) if sites.tree.focus() else None,
+            refresh()))
+        hlist.tree.bind("<Double-1>", lambda e: toggle_h())
+
+        def toggle_h():
+            iid = hlist.tree.focus()
+            if not iid:
+                return
+            k = int(iid)
+            h = st_["hyp"][k]
+            st_["manual"][k] = id(h) not in strip_ids()
+            refresh()
+
+        self._strip = {"win": win, "evaluate": evaluate, "src": src_var, "status": status, "go": go,
+                       "state": st_, "sites": sites, "hlist": hlist, "chose": chose, "hand": hand,
+                       "band": band_var, "how": how_var, "flag": flag, "again": again, "back": back}
+        if self.theme.get() == "dark":
+            self.apply_theme()
+        evaluate()
+
+    def _strip_after_run(self):
+        """A run finished: the Strip & re-search window (if open) shows the new structure's scheme #1."""
+        w = getattr(self, "_strip", None)
+        if w is not None and w["win"].winfo_exists() and self.res is not None:
+            w["src"].set(SUB_SRC_SCHEME)
+            w["evaluate"]()
 
     def open_builder(self):
         st = self.current_structure()
@@ -4814,7 +6322,7 @@ class HBondApp:
                                 "Red", "Moderate", "max outside band F&I", "max |dev| GRG", "Inferred H-bonds"],
               [[r, "%.3f" % sc["total"], "%.3f" % sc["bvF"], "%.3f" % sc["bvG"], "%.2f" % sc["geom"],
                 "%.0f" % sc["hh"], int(sc["red"]), int(sc["mod"]), "%.4f" % sc["maxF"], "%.4f" % sc["maxG"],
-                hc.scheme_summary(st, res, sc)] for r, sc in enumerate(res.schemes, 1)])
+                hc.scheme_summary(st, res, sc)] for r, sc in enumerate(res.schemes if res is not None else [], 1)])
         write("located_hbonds", ["Donor", "H", "Acceptor", "D-H", "H...A", "D...A", "D-H...A", "Symmetry op",
                                  "Code"],
               [[r["donor"], r["hydrogen"], r["acceptor"], "%.4f" % r["d_DH"], "%.4f" % r["d_HA"],

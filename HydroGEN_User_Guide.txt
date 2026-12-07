@@ -111,6 +111,21 @@ HydroGEN reads a crystal structure from a CIF and
   The SETTINGS bar above "Run analysis" folds the whole settings table away;
   click it to open or hide it (remembered between sessions).
 
+  TOOLTIPS: hold the mouse over a parameter (its name or its field), a
+  checkbox or a button for a short explanation of what it does (and its
+  default value).
+
+  ONLY BV (button to the right of "Run analysis"): runs only the bond-valence
+  step - BV sums, D/A classes, roles, located and inferred H-bond candidates -
+  with no scheme search. Use it on complex structures to try classes, roles,
+  valences and occupancies quickly; pending changes are applied and kept, just
+  as with Run analysis, and a later "Run analysis" uses them (nothing is
+  overwritten). The BV table tab shows the bond-valence-only table ("[bond
+  valence only - no H]"), Bond valence / Located / Inferred tabs are filled,
+  and the Schemes tab says that no search has run. Note: a partial hydroxyl's
+  x is not refined without schemes, so the formula charge reported after Only
+  BV uses its starting value.
+
   MENUS
     File > Open CIF(s)...             same as Browse... (Ctrl+O)
     File > Open analysis... / Save analysis (Ctrl+S) / Save analysis as...
@@ -238,6 +253,26 @@ BOND VALENCE
                           The same menu sets the site's H-bond role: normal,
                           acceptor only, or excluded from the H-bond search
                           (shown in [brackets] after the class).
+  * Right-click any site (one or several) -> "Occupancy ▶" (applied at the next
+    Run, like classes):
+      "ideal: nearest common fraction" - rounds the CIF occupancy to the
+        nearest of 0, 1/4, 1/3, 1/2, 2/3, 3/4, 1 (several sites: each its
+        own; a site below 0.125 thus goes to 0);
+      0 ... 1 - that value; "type a value..." - any occupancy 0-1;
+      "as in the CIF" - back to the CIF value.
+    OCCUPANCY 0 leaves the site out: it is treated as if it were not in the
+    CIF - no bonds to or from it (the neighbours' BV sums lose them too), no
+    class, never a donor, acceptor or blocking cation, not in the BV table,
+    the scheme searches, the subschemes (P1 cell) or the formula. H atoms of
+    the CIF riding on it (within 1.3 A) are left out with it. It stays listed
+    on the Bond valence tab in grey as "LEFT OUT (occupancy 0)", so you can
+    right-click it and set it back; the notes list what was left out. The
+    hypothetical CIF keeps its atom line with occupancy 0.
+    The analysis then uses the set value everywhere (BV sums, disorder rules,
+    H occupancies, scores, formula); the Occ. column shows "1/2 set (CIF
+    0.481)" and the notes list the changes. The hypothetical CIF writes the
+    set occupancy on that atom's line with a comment line saying so. Kept in
+    saved analyses; File -> Clear manual overrides removes them.
   Notes at the bottom: charge balance, vanadium valence estimate, H per unit
   cell (formula vs classes), occupancy warnings, sites that cannot be occupied
   together, hand-set classes and bond overrides.
@@ -340,6 +375,13 @@ SCHEMES
   Lower part: flag box (H...H contacts of the selected scheme) and the
   side-by-side BV sums (see 5.4). Double-click / "Finalize ▶" loads the
   scheme into the Finalize tab.
+  Sorting: click a column heading to sort by it, click again to reverse (▲ /
+  ▼ in the heading). Score columns sort best first on the first click,
+  counts (Red, Mod. ...) smallest first; empty cells go last. The order is
+  kept when the list is refilled; click "Rank" to go back. The same works on
+  the Refinement, Subschemes and Stored schemes lists.
+  Right-click a scheme: "Store scheme" (see STORED SCHEMES), Compare, Refine ▶,
+  Finalize ▶.
   "Refine ▶" puts the selected scheme (or #1 if none is selected) into the
   Refinement comparison, selects it there and opens the Refinement tab.
   "Compare": select two or more schemes (Ctrl+click / Shift+click) - or one
@@ -387,7 +429,14 @@ SCHEMES
   old numbers.)
 
 REFINEMENT
-  Refines the scheme selected on the Schemes tab (see 5.7). Modes:
+  Refines (see 5.7) - chosen in the box after "Adjust..." - "the scheme
+  selected on the Schemes tab" (default) or "the entry selected in the list
+  below" (any entry: a stored scheme sent here, an adjusted or combined
+  scheme, or a refined one refined again). The box follows your last click:
+  selecting an entry in the comparison list switches it to "the entry selected
+  in the list below", selecting a scheme on the Schemes tab switches it back,
+  and "Add to Refinement comparison" from Adjust... selects the new "Adjusted
+  <name>" entry - so Refine then refines your adjusted scheme. Modes:
     All inferred H            every donor with hypothetical H
     Worst-fitting donor(s)    the N donors with the largest misfit
     Only penalised parts      donors with an angle penalty, an H...H contact,
@@ -406,6 +455,45 @@ REFINEMENT
   "Add to Refinement comparison" then stores it as "Adjusted <name>".
   Select an entry to see its BV sums and flags; "BV table ▶" or "Finalize ▶"
   use the selected entry.
+
+STRIP & RE-SEARCH ("Strip & re-search..." on the Schemes tab, and next to
+Adjust... on the Refinement tab - there it starts from the selected entry)
+  Keeps the good part of a scheme and searches only the badly fitting part
+  again - what you would otherwise do by deleting H from the CIF and loading it
+  again. The window:
+    Source        the scheme selected on the Schemes tab, a Refinement entry
+                  (e.g. an adjusted or refined scheme) or the Finalize
+                  selection; "Evaluate" reads it again.
+    BV band ± ... by F&I / GRG / F&I or GRG
+                  every anion site whose BV sum with the scheme's H is further
+                  than this from its target is chosen ("Choose sites outside
+                  the band"; default = Donor band). Left list: all anion sites
+                  with F&I / GRG sums, targets and deviations, worst first;
+                  chosen ones ✔ (red). Add / remove sites with the buttons or a
+                  double-click.
+    Right list    the hypothetical H of the source: ✖ = stripped, with why -
+                  the H on a chosen site, the H that donate to a chosen site and
+                  (with "Strip every H of an affected donor", default on) the
+                  other H of those donors. Double-click an H, or "Strip
+                  selected" / "Keep selected", to override (blue = by hand).
+    Search parameters   the geometry and search settings (D...A range, cone,
+                  A-D-C, A1-D-A2, H...H, H...cation/anion limits, options per
+                  donor, schemes kept) - the same fields as the Settings panel,
+                  with their tooltips.
+  "Strip & search" makes a new structure "<title> [partial n]" in the Structure
+  box: the kept H are atoms there (located H, each kept on the H-bond it had),
+  the stripped donors miss their H, and the normal search runs. Its Schemes,
+  Refinement, Adjust, Subschemes, BV table, Finalize & CIF all work as usual;
+  CIF / SHELXL / BIND outputs write every H (kept and new) as hypothetical H
+  of the original structure, exactly like an ordinary scheme. "Ignore located
+  H" is not applied to a partial structure (its located H are the kept part;
+  when the source analysis ignored the CIF's H, they are left out of it).
+  When the search ends the window shows the new scheme #1, so you can strip
+  again: a new partial is always made from the ORIGINAL structure, with every H
+  of the scheme shown (also the kept ones) selectable. "Search this partial
+  again" re-runs the shown partial with changed parameters; "Back to its source
+  structure" returns to the original. Partial structures are saved in analysis
+  files.
 
 SUBSCHEMES (disordered structures; empty for an ordered one)
   A disordered structure is an average over ordered arrangements. A subscheme
@@ -458,8 +546,8 @@ SUBSCHEMES (disordered structures; empty for an ordered one)
   bonds (NH4+ bonds included) and H-bonds of the P1 arrangement.
   "Only formula-preserving subschemes" (for space-group / twinning analysis):
   lists only subschemes whose P1 cell keeps the composition of the model on
-  the Bond valence tab - every element, H included, within +-1 atom per
-  formula unit (+-Z atoms per cell). The reference is the cell contents of
+  the Bond valence tab - every element within +-1 atom per formula unit
+  (+-Z atoms per cell), H within +-1 atom per whole P1 cell. The reference is the cell contents of
   the model (occupancy x multiplicity of every site; H from the D/A classes
   as they are set, by hand or not: water 2, hydroxyl 1, partial hydroxyl x,
   NH4+ 4 ...), so it does not depend on Z. Z itself is taken from the sites
@@ -473,18 +561,45 @@ SUBSCHEMES (disordered structures; empty for an ordered one)
   arrangements searched are pre-selected among those whose atoms (without
   H) already keep the formula, so the searches are spent on them; ticking
   or unticking afterwards only filters the list.
+  "Keep H stoichiometry only": lists only subschemes whose P1 cell has the
+  model's H within +-1 atom; the other elements are not checked. Ticking both
+  boxes is the same as the formula box alone for H.
+  Partial hydroxyls in subschemes: an ordered cell has no fractional H, so
+  each copy of a partial-OH site (class "partial hydroxyl", or an O whose one
+  located H is partly occupied, e.g. in a _hypothetical.cif) either carries
+  its H or not. The number per site ranges over x x copies (rounded down /
+  up, +-1) and is chosen when "Find subschemes" runs:
+    - formula box or H box ticked: the totals that keep the cell's H within
+      +-1 of the model (H from the classes + partly occupied located H);
+    - neither ticked: the total that brings each ordered cell closest to
+      neutral (cations + anions + H).
+  Which copies carry the H is part of the arrangement (symmetry-equivalent
+  choices are consolidated); H...H and H...atom clashes are checked as for
+  any H. The arrangement column shows "OH: O1_3, O1_5" (or "no OH") and
+  "[cell charge +1.00]" when the ordered cell is not neutral. Searched anew,
+  the chosen copies are hydroxyls and the others acceptors. Changing either
+  box changes these counts only after "Find subschemes" is run again.
   Source: the scheme selected on the Schemes tab, any Refinement comparison
   entry (e.g. a refined scheme) or the Finalize selection; "Find subschemes".
   (When searching anew, the source only supplies its located H and the list
   of arrangements.)
+  STORED SUBSCHEME SETS: every finished "Find subschemes" is kept for the
+  session. The Source menu lists the sets not currently shown as "Stored
+  subschemes #n: <source> - v valid / n (time[, searched anew, H ±1])";
+  choosing one shows it again at once (no search), with the formula / H boxes
+  set as they were when it was found. A new Run analysis, another search or
+  trying other settings does not remove them. They are saved in analysis files
+  (*.hgen) and otherwise deleted when the window is closed or a new CIF is
+  loaded.
   A combined (disordered) scheme gives the subschemes of each component.
   Invalid subschemes can be selected (BV sums of the H that fit), opened as a
   structure and exported like valid ones, to see what goes wrong; their CIF
   header and Bond valence notes list the reasons ("INVALID network").
   "Export all to CIFs" writes every row listed (invalid ones too while "Show
   invalid" is ticked).
-  Columns: scores PER ASYMMETRIC UNIT (the P1 cell's penalties divided by the
-  number of symmetry operations), directly comparable with the source scheme
+  Columns: scores per donor (with "Scores per donor", see 5.5; otherwise PER
+  ASYMMETRIC UNIT: the P1 cell's penalties divided by the number of symmetry
+  operations), directly comparable with the source scheme
   (its score is given above the list; an opened subscheme shows the whole-cell
   score on its Schemes tab), Frequency % = estimated share of the cells in
   that arrangement (from the occupancies, choices treated as independent),
@@ -592,7 +707,7 @@ FINALIZE & CIF
     orientations, and both H stay half occupied (genuine disorder).
     Refine keeps such pairs exact symmetry images.
   * Buttons: Load best scheme, Check all passing, Uncheck all,
-    Export hypothetical CIF, SHELXL (.res / DFIX)..., BV table.
+    Export hypothetical CIF, SHELXL (.res / DFIX)..., SHELXL BIND..., BV table.
   * Hypothetical H get short SHELXL-style names (<= 4 characters): H + number
     + letter, using the parent's number when free (OW5 -> H5A, H5B), continuing
     a located H of the same parent (H8A located -> H8B), otherwise the next free
@@ -617,7 +732,64 @@ SHELXL OUTPUT (Finalize & CIF > "SHELXL (.res / DFIX)...")
     (SFAC number "1" for H - change it to match your SFAC line; occupancy
     11.0 or 10 + occupancy), with the reminder to place every H line after its
     parent atom.
+
+SHELXL BIND (Finalize & CIF > "SHELXL BIND...")
+  BIND lines for the donor...acceptor pair of every H-bond of the Finalize
+  selection (the scheme or subscheme loaded there, located H included), with
+  the EQIV they need.
+  * SHELXL requires the FIRST atom of BIND to be in the asymmetric unit; only
+    the second may carry a symmetry suffix. Each line is written as
+    "BIND donor acceptor_$n" (plain "BIND donor acceptor" when no symmetry is
+    needed, also when the donor's own site symmetry brings the acceptor back).
+  * Existing EQIV are never renumbered or redefined (HTAB, DFIX, BIND ... may
+    use them). They are read from the .res embedded in the CIF or from a
+    loaded .res / .ins; one that puts the acceptor at the same position is
+    reused, and new ones are numbered after the highest $n already there.
+    Load the .res / .ins you actually refine with (e.g. a _HydroGEN.ins).
+  * Pairs equivalent by symmetry (the reversed pair, or through the site
+    symmetry of either atom) are written once; pairs that already have a BIND
+    in the .res are skipped.
+  * "Write .ins (+ .hkl)" writes <name>_HydroGEN_BIND.ins with the new EQIV
+    after the existing ones (or before the first restraint / WGHT / FVAR) and
+    the BIND lines right after them.
   Export CSV... (top bar) writes all tables of the current structure.
+
+STORED SCHEMES (last tab)
+  A place to keep schemes from different analyses side by side - e.g. the
+  same structure with other site classes, oxidation states, occupancies,
+  charge-balance options, optimised coordinates, refinements or subschemes -
+  and see what each choice does to the schemes and their scores.
+  * Storing: right-click a scheme on the Schemes tab (several selected: each
+    one), an entry on the Refinement tab, a subscheme on the Subschemes tab,
+    or the list on Finalize & CIF (the H ticked there) -> "Store scheme".
+  * Each stored scheme keeps a frozen copy of the analysis it came from
+    (structure, settings, bond valences, classes, scores): new runs, other
+    settings or overrides never change it. Stored schemes stay until you
+    remove them, also when other structures are opened, and are saved in
+    analysis files (File -> Save analysis).
+  * Columns: name, structure, the scores (per donor, see 5.5), contact counts,
+    largest misfits, H per cell, N donors, when it was stored and a short
+    "Differs from the defaults" summary. Sortable like the Schemes list.
+  * Select one: its BV sums and H...H flags (in its own analysis), its RECIPE -
+    everything that analysis did differently from the default analysis: the
+    structure (optimised coordinates, subscheme), set occupancies, settings
+    that differ from their defaults (e.g. "Donor band ± = 0.2 (default 0.15)",
+    "Ignore located H", charge balance), hand-set classes, valences, H-bond
+    roles (with why: by hand, hard-fail re-evaluation, disorder setting), bond
+    inclusions, the refinement (in the entry name) and the score divisor N -
+    and a notes box for your own remarks (kept with it).
+  * Compare: select two or more (Ctrl / Shift+click) -> the comparison window
+    (scores, H-bonds by donor, BV sums, H...H flags), each scheme scored in
+    its own analysis; donors and sites are matched by label.
+  * Refine ▶ / Finalize ▶ / Load its analysis: make the stored scheme's
+    analysis the current one again - its structure, its results, AND its
+    settings and overrides (classes, valences, roles, occupancies, bonds) are
+    put back in place, so Run analysis repeats it exactly. Refine ▶ adds it to
+    the Refinement list and selects "the entry selected in the list below"
+    (press Refine); Finalize ▶ loads its H on Finalize & CIF for export. (The
+    analysis shown before is replaced; store it first if you want to keep
+    it.)
+  * Rename..., Remove (right-click menu too).
 
 
 -------------------------------------------------------------------------------
@@ -796,10 +968,20 @@ SHELXL OUTPUT (Finalize & CIF > "SHELXL (.res / DFIX)...")
   multiplicity(donor) / multiplicity(acceptor).
 
 5.5 Score of a scheme (higher = better; all terms are 0 or negative)
-  total = Start score (1000) + BV weight x BV score + angle penalties
-          + H...H penalties
-  Every scheme starts at 1000: a good scheme with a few minor violations stays
-  positive, one major violation (-1000) makes it negative.
+  total = Start score (1000) + (BV weight x BV score + angle penalties
+          + H...H penalties) / N
+  N (with "Scores per donor", on by default, BV scoring row) = the number of
+  donor atoms, each counted with its occupancy: the occupancies of every site
+  that carries H (water, hydroxyl, NH4+ ...; not acceptor-only / excluded
+  ones) added up - e.g. 10 full waters and a 0.4-occupied one give N = 10.4.
+  So every column (BV score F&I / GRG, angle and H...H penalties, total) is a
+  penalty PER DONOR, and a large structure no longer looks worse just because
+  it has more sites to misfit; schemes of different structures, subschemes
+  and stored schemes can be compared directly. Within one analysis N is the
+  same for every scheme, so the ranking does not change. The Schemes tab
+  header gives N; untick the box for the old whole-structure sums (N = 1).
+  Every scheme starts at 1000; without normalisation one major violation
+  (-1000) makes it negative, with it the same violation costs 1000 / N.
   The BV weight (default 5) makes the F&I bond-valence balance dominate, so
   minor geometry issues (A-D-C a few degrees under 90, H...H just under 2.1 A)
   only decide between schemes with similar BV, while major ones (A1-D-A2 < 90,
@@ -816,7 +998,10 @@ SHELXL OUTPUT (Finalize & CIF > "SHELXL (.res / DFIX)...")
                site's cost is multiplied by its occupancy - a low-occupancy
                position is less certain in the data and a smaller part of the
                structure (e.g. a 0.3-occupied water counts 0.3 of a full one).
-               Also used for the GRG score and the refinement.
+               Also used for the GRG score and the refinement. Together with
+               "Scores per donor" a poorly fitting low-occupancy site (e.g.
+               from positional uncertainty or a doubtful assignment) weighs
+               little in the score.
   Angle      = A-D-C penalties + A1-D-A2 penalty for two H-bonds of one donor:
                  A1-D-A2 >= 90 deg     0
                  70 - 90 deg           "pen. at limit" (-100) x ((90 - angle) / 20)^2
@@ -862,7 +1047,13 @@ SHELXL OUTPUT (Finalize & CIF > "SHELXL (.res / DFIX)...")
   The search ranks by F&I exactly (vectorised); kept schemes are then
   re-evaluated with GRG. If the number of combinations is at most
   "Exhaustive <=", all are scored; otherwise a beam search followed by
-  one-donor-at-a-time improvement is used.
+  one-donor-at-a-time improvement is used. Each H...H contact below "H...H
+  min" counts as a large penalty of its own, so a scheme with fewer of them
+  always ranks higher. If no scheme without such a contact is found, the
+  search also tries every option of each donor in the remaining contacts and
+  improves again from there: some contacts disappear only when several
+  neighbouring donors change together (flatimerite: W25A turning to W7 + W15
+  needs W7 and W15 to turn as well), which one-donor steps never find.
 
 5.6 Impossible configurations (removed unless "Show impossible
     configurations" is ticked)
@@ -933,8 +1124,24 @@ SHELXL OUTPUT (Finalize & CIF > "SHELXL (.res / DFIX)...")
   disorder - e.g. in peterbaylissite Hg4 (0.036) and the C1-O3-O4 group
   (0.964). A 50/50 pair is ambiguous (two half-occupied atoms may just as well
   belong together), so it is not used; see the valence rule below.
+  (e) both are partly occupied atoms of the same element closer than 2.0 A
+  (no two such atoms can sit that close) and their occupancies add up to
+  <= 1.15 - refined occupancies of alternatives often add up to a little
+  over 1 (e.g. flatimerite W15 0.83(2) and W25C 0.227(15), 1.73 A apart:
+  1.06). A larger sum is not treated as exclusive (check the model).
   (A fully occupied atom in a PART group is present in every configuration
   and is not excluded.)
+
+  H-bonds to a partly occupied acceptor exist only where it is present
+    An inferred H pointing at a partly occupied acceptor A forms that H-bond
+    only in the cells where A is present (elsewhere the H turns to another
+    acceptor). So that H never counts as clashing with
+      - H on a site that cannot be present together with A (e.g. OH11 -> W25A
+        and an H on W25B, W25C or W25D, alternative positions of one water), or
+      - another H pointing at such a site (W5 -> W17B and W7 -> W17A: only one
+        of W17A / W17B is present, so only one of these H-bonds exists).
+    H-bonds to the acceptor itself still count (W7 -> W25A and W25A -> W7
+    together is a real clash in the cells where W25A is present).
 
   Bond valences in disordered structures
     * A bond between two sites that cannot be present together (any of the
@@ -1103,6 +1310,9 @@ BV SCORING
   minor pen.          [1.0]      size of that penalty (reached at band + zone).
   BV weight           [5]        multiplies the BV score in the total.
   Start score         [1000]     added to every total (see 5.5).
+  Weight by occupancy [on]       each anion's BV cost x its occupancy (5.5).
+  Scores per donor    [on]       every penalty / N = occupancy-weighted number
+                                 of donor atoms (5.5).
   Rank by             [F&I only] F&I only / GRG only / GRG + F&I (mean).
 
 H...H & GRG

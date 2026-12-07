@@ -116,9 +116,13 @@ class Settings:
     bv_scale: float = 0.10           # vu; a site costs (|BVS - target| outside band / scale) ** power
     bv_power: float = 4.0
     occ_weight: bool = True          # each anion's BV cost x its site occupancy (low occupancy: less certain)
+    norm_donors: bool = True         # scores per donor: penalties / (sum of the donor sites' occupancies), so that
+                                     # large structures and subschemes compare with small ones
     mix_balance: bool = False        # mixed-valence ('mixed, best BV fit') sites: fit with overall charge balance
     nh4_gr: bool = True              # NH4+ bonded as a whole (García-Rodríguez et al. 2000); its H geometry only
     sub_require_link: bool = True    # subschemes: invalid when the network links fewer directions than it could
+    sub_h_mode: str = "charge"       # subschemes: how many partial-OH copies carry their H - 'formula' (total H
+                                     # within +-1 of the model per P1 cell) or 'charge' (closest to neutral)
     score_base: float = 1000.0      # every total starts here: one major (-1000) violation makes it negative
     w_bv: float = 5.0              # weight of the BV score in the total (high: F&I balance dominates)
     donor_band: float = 0.15         # vu; F&I target band for water (0 +- band) and hydroxyl (1 +- band)
@@ -579,6 +583,11 @@ class Atom:
         self.occ_cif = occ                     # as in the CIF (occ may be normalised, see normalize_occupancies)
 
 
+def is_absent(a):
+    """A site whose occupancy was set to 0 by hand: treated as if it were not in the CIF at all."""
+    return a.occ <= 1e-9
+
+
 class Neighbor:
     __slots__ = ("j", "d", "vec", "op", "shift")
 
@@ -684,6 +693,7 @@ class Structure:
         if key in self._env:
             return self._env[key]
         nat, nops = len(self.atoms), len(self.symops)
+        absent = np.array([is_absent(a) for a in self.atoms], dtype=bool)   # occupancy set to 0: not there
         F = np.array([a.f for a in self.atoms], dtype=float)
         R = np.array([op[0] for op in self.symops], dtype=float)
         T = np.array([op[1] for op in self.symops], dtype=float)
@@ -694,13 +704,17 @@ class Structure:
         nr = [int(math.ceil(radius * r)) for r in rec]
         shifts = np.array(list(product(*[range(-n, n + 1) for n in nr])), dtype=float)
         env = []
+        keep = ~absent[img_atom]
         for i in range(nat):
+            if absent[i]:
+                env.append([])
+                continue
             d0 = G - F[i]
             base = -np.round(d0)
             D = (d0 + base)[:, None, :] + shifts[None, :, :]
             C = D @ self.M.T
             dist = np.sqrt((C * C).sum(axis=2))
-            ii, ss = np.nonzero((dist <= radius) & (dist > 1e-3))
+            ii, ss = np.nonzero((dist <= radius) & (dist > 1e-3) & keep[:, None])
             seen, nbs = set(), []
             for a, s in zip(ii.tolist(), ss.tolist()):
                 vec = C[a, s]
@@ -914,7 +928,9 @@ class BVResult:
 def assign_roles(st, env):
     roles = []
     for i, a in enumerate(st.atoms):
-        if a.el in ALWAYS_ANION:
+        if is_absent(a):
+            roles.append("absent")
+        elif a.el in ALWAYS_ANION:
             roles.append("anion")
         elif a.el in CONDITIONAL_ANION:
             lim = CONDITIONAL_ANION[a.el]
@@ -1309,7 +1325,7 @@ def alternative_sites(st, s):
     if getattr(st, "_alt_sites", None) is not None and getattr(st, "_alt_key", None) == (s.group_dist,):
         return st._alt_sites
     n = len(st.atoms)
-    cand = [i for i, a in enumerate(st.atoms) if a.el != "H" and a.occ < 0.999]
+    cand = [i for i, a in enumerate(st.atoms) if a.el != "H" and a.occ < 0.999 and not is_absent(a)]
     pairs = {}
     # (1) SHELX free variables in the embedded .res
     fv = {}
@@ -1379,13 +1395,17 @@ def mixed_sites(st):
         for i, a in enumerate(st.atoms):
             for j in range(i + 1, len(st.atoms)):
                 b = st.atoms[j]
-                if a.occ < 0.999 and b.occ < 0.999 and a.el != "H" and b.el != "H":
+                if a.occ < 0.999 and b.occ < 0.999 and a.el != "H" and b.el != "H" and \
+                        not is_absent(a) and not is_absent(b):
                     df = np.array(a.f) - np.array(b.f)
                     df -= np.round(df)
                     if np.linalg.norm(st.M @ df) < 0.05:
                         out.append((i, j))
         st._mixed = out
     return st._mixed
+
+
+CLASH_DIST = 2.0      # A: two partly occupied atoms of one element closer than this cannot coexist
 
 
 class Exclusivity:
@@ -1415,6 +1435,11 @@ class Exclusivity:
         if a.occ < 0.999 and b.occ < 0.999 and d < self.split and a.occ + b.occ <= 1.05:
             return True                  # split positions (also a partly occupied cation too close to a partly
                                          # occupied anion, e.g. Ca 0.16 - OW 0.50 at 1.97 A: one or the other)
+        if a.occ < 0.999 and b.occ < 0.999 and a.el == b.el and a.el != "H" and d < CLASH_DIST and \
+                a.occ + b.occ <= 1.15:
+            return True                  # two atoms of one element this close can never coexist, even when the
+                                         # refined occupancies add up to a little over 1 (W15 0.83(2) + W25C
+                                         # 0.227(15) = 1.06 at 1.73 A)
         if self.alt and i != j and self._alt(i, j, d):
             return True                  # alternatives of one site (SHELX free variable / A-B labels), any distance
         if self.nh4 and d < self.nh4_min and a.occ < 0.999 and b.occ < 0.999 and a.occ + b.occ <= 1.05 and \
@@ -1730,6 +1755,9 @@ def _analyse_bv(st, params, settings, overrides=None, class_overrides=None, vale
             v = val.get(i)
             res.valence[i] = valence_value(v) if v is not None else None   # mixed: average charge
             ideal = res.valence[i]
+        elif roles[i] == "absent":                  # occupancy 0: no charge, no target
+            res.valence[i] = None
+            ideal = None
         else:
             v = ANION_CHARGE.get(a.el, -2)
             res.valence[i] = v
@@ -2270,6 +2298,16 @@ def located_hatoms(st, bv, params, s):
                 continue
             qual.append((d_ha, nb))
         best = min(qual, key=lambda q: q[0]) if qual else None
+        pin = (getattr(st, "h_pins", None) or {}).get(a.label)
+        if pin is not None:          # an H kept from a stripped scheme: its H-bond stays the one it had
+            j, v = pin
+            hit = [nb for nb in env[i] if nb.j == j and sum((nb.vec[q] - v[q]) ** 2 for q in range(3)) < 0.01]
+            if hit:
+                nb = hit[0]
+                ha = [nb.vec[q] - nbH.vec[q] for q in range(3)]
+                best = (math.sqrt(sum(x * x for x in ha)), nb)
+                if all(q[1] is not nb for q in qual):
+                    qual.append(best)
         cations = [bd.nb for bd in bv.bonds[i]
                    if bd.included and bv.roles[bd.nb.j] == "cation" and st.atoms[bd.nb.j].el != "H"]
         c = _make_candidate(st, bv, s, params, best[1], cations) if best else None
@@ -2846,6 +2884,9 @@ def h_contacts(st, hs1, hs2=None, cutoff=2.1, ignore_flex=False):
             if not ignore_flex and ((ha.located and not hb_.located and hb_.donor in ha.flex) or
                                     (hb_.located and not ha.located and ha.donor in hb_.flex)):
                 continue                                # config-dependent located H: no clash
+            if excl is not None and _absent_with_acceptor(st, excl, ha, hb_, F[ha.donor], F[ha.donor] + dpos,
+                                                          R[o]):
+                continue                                # the other H exists only when this H-bond does not
             d = dval
             if within and b == ka:
                 key = (ka, round(d, 3))
@@ -2855,6 +2896,38 @@ def h_contacts(st, hs1, hs2=None, cutoff=2.1, ignore_flex=False):
             shift = tuple(int(round(x)) for x in bse + _SHIFTS27[sh])
             out.append((ha, hsB[b], d, int(o), shift))
     return out
+
+
+def _absent_with_acceptor(st, excl, ha, hb, fa, fb, Rb):
+    """True when one of the two (inferred) H points at a partly occupied acceptor that cannot coexist with
+    the other H's donor - e.g. OH11-H -> W25A and an H on W25B, W25C or W25D (alternative positions of one
+    water). That H-bond exists only in the cells where its acceptor is present, and there the other donor
+    is vacant, so the two H never meet. (In the other cells the first H turns to another acceptor.)
+    fa / fb: fractional positions of the donors of ha / hb (hb's as the symmetry image used, rotated by Rb)."""
+    M = st.M
+    pa, pb = M @ np.asarray(fa, dtype=float), M @ np.asarray(fb, dtype=float)
+    acc = []                                           # (acceptor, its position) of each partial H-bond
+    for h, own, other, other_donor, rot in ((ha, pa, pb, hb.donor, None), (hb, pb, pa, ha.donor, Rb)):
+        c = h.cand
+        if h.located or c is None or st.atoms[c.acceptor].occ >= 0.999:
+            continue
+        v = np.asarray(c.nb.vec, dtype=float)
+        if rot is not None:                            # image of hb: rotate its D->A vector as well
+            v = M @ (rot @ (_minv(st) @ v))
+        pos = own + v
+        acc.append((c.acceptor, pos))
+        if c.acceptor == other_donor:
+            continue
+        d = float(np.linalg.norm(pos - other))
+        if d > 0.05 and excl(c.acceptor, other_donor, d):
+            return True
+    # both H point at alternatives of one disorder (W5-H -> W17B, W7-H -> W17A): the two H-bonds never
+    # exist in the same cell
+    if len(acc) == 2:
+        d = float(np.linalg.norm(acc[0][1] - acc[1][1]))
+        if d > 0.05 and excl(acc[0][0], acc[1][0], d):
+            return True
+    return False
 
 
 def _h_occ_exclusive(st, ha, hb):
@@ -3014,18 +3087,38 @@ def geom_penalty(hs, s):
     return pen
 
 
+def donor_count(st, bv):
+    """Number of donor atoms for score normalisation: the occupancies of every site that carries H (water,
+    hydroxyl, NH4+, ...; not those set to 'acceptor only' / 'excluded') added up, so a low-occupancy donor
+    counts for its share. At least 1."""
+    n = 0.0
+    hrole = getattr(bv, "hrole", {}) or {}
+    for i, a in enumerate(st.atoms):
+        if bv.cls[i] in DONOR_CLASSES and hrole.get(i, "normal") == "normal":
+            n += max(0.0, min(1.0, a.occ))
+    return max(1.0, n)
+
+
+def score_norm(st, bv, s):
+    """Divisor of every penalty in the scores: donor_count with s.norm_donors, else 1."""
+    return donor_count(st, bv) if getattr(s, "norm_donors", False) else 1.0
+
+
 def evaluate_hset(st, bv, hs, s, params, cache=None):
     """Score any set of H atoms (a scheme, a refined scheme, the H in the CIF) the same way the
     scheme search does: total = BV score (rank_by) + angle penalties + H...H penalties.
+    With s.norm_donors every penalty (BV F&I / GRG, angles, H...H) is divided by the occupancy-weighted
+    number of donors (out['n_donor']), so the total is score_base + the penalty per donor.
     A combined (disordered) scheme: BV sums from all its H with their weights; angle, H...H and cone
     penalties = weight-averaged over its components (red / moderate / ... counts: the largest)."""
+    nd = score_norm(st, bv, s)
     comps = component_hsets(hs) if hs else None
     if comps:
         compw = next(h.compw for h in hs if getattr(h, "compw", None))
         evs = {k: evaluate_hset(st, bv, lst, s, params, cache) for k, lst in comps.items()}
         r = bv_with_h(st, bv, hs, s, params, cache)
         an = r["anion"]
-        out = {"bvF": -r["penF"], "bvG": -r["penG"], "r": r, "cones": [],
+        out = {"bvF": -r["penF"] / nd, "bvG": -r["penG"] / nd, "r": r, "cones": [], "n_donor": nd,
                "geom": sum(compw[k] * e["geom"] for k, e in evs.items()),
                "hh": sum(compw[k] * e["hh"] for k, e in evs.items()),
                "contacts": h_contacts(st, hs, cutoff=s.hh_mod),
@@ -3043,10 +3136,10 @@ def evaluate_hset(st, bv, hs, s, params, cache=None):
     cs = h_contacts(st, hs, cutoff=s.hh_mod) if hs else []
     red, mod, sev, dis, hpen = contacts_score(st, cs, s)
     cones = cone_violations(st, hs, s)
-    out = {"bvF": -r["penF"], "bvG": -r["penG"], "geom": geom_penalty(hs, s),
+    out = {"bvF": -r["penF"] / nd, "bvG": -r["penG"] / nd, "geom": geom_penalty(hs, s) / nd,
            "red": red, "mod": mod, "sev": sev, "dis": dis, "cone": len(cones), "cones": cones,
-           "contacts": cs, "r": r,
-           "hh": hpen + len(cones) * s.hh_red_penalty,
+           "contacts": cs, "r": r, "n_donor": nd,
+           "hh": (hpen + len(cones) * s.hh_red_penalty) / nd,
            "maxF": float(r["outF"][an].max()) if an.any() else 0.0,
            "maxG": float(np.abs(r["devG"][an]).max()) if an.any() else 0.0}
     bvs = {"fi": out["bvF"], "grg": out["bvG"]}.get(s.rank_by, 0.5 * (out["bvF"] + out["bvG"]))
@@ -3233,7 +3326,7 @@ def _search_schemes(st, bv, donors, located, s, params, progress=None):
             sc = dict(row)
             ev = evaluate_hset(st, bv, scheme_hatoms(res, sc), s, params, cache)
             for k in ("bvF", "bvG", "maxF", "maxG", "total", "h_cell", "red", "mod", "sev", "dis", "cone",
-                      "hh", "geom"):
+                      "hh", "geom", "n_donor"):
                 sc[k] = ev[k]
             out.append(sc)
         out.sort(key=lambda x: -x["total"])
@@ -3380,7 +3473,9 @@ def _search_schemes(st, bv, donors, located, s, params, progress=None):
         bvF = const_bv - (site_penalty(Fv, cT, bT, mT, s) * wT).sum(axis=1)
         total = s.w_bv * bvF + gm + hh
         if not s.show_severe:
-            total = np.where(sev > 0, total - 1e12, total)
+            # each impossible contact costs the same huge amount, so fewer of them always ranks higher: the
+            # refinement sweeps can then walk out of a clash that needs several donors to change together
+            total = total - 1e12 * sev
         return {"total": total, "geom": gm, "hh": hh, "red": red, "mod": mod, "sev": sev}
 
     W = K if s.rank_by == "fi" else max(3 * K, 1000)
@@ -3438,25 +3533,52 @@ def _search_schemes(st, bv, donors, located, s, params, progress=None):
         if len(t) > W:
             I = I[np.argpartition(-t, W - 1)[:W]]
         I_beam = I.copy()
-        I = I.copy()
-        for _sweep in range(20):
-            changed = False
-            for d in range(nd):
-                m = dims[d]
-                trial = np.repeat(I, m, axis=0)
-                trial[:, d] = np.tile(np.arange(m), I.shape[0])
-                tt = score(trial)["total"].reshape(I.shape[0], m)
-                best = tt.argmax(axis=1)
-                cur = tt[np.arange(I.shape[0]), I[:, d]]
-                better = tt[np.arange(I.shape[0]), best] > cur + 1e-9
-                if better.any():
-                    I[better, d] = best[better]
-                    changed = True
-            if not changed:
-                break
-        I = np.unique(np.concatenate([I, I_beam]), axis=0)
+
+        def sweeps(I):
+            I = I.copy()
+            for _sweep in range(20):
+                changed = False
+                for d in range(nd):
+                    m = dims[d]
+                    trial = np.repeat(I, m, axis=0)
+                    trial[:, d] = np.tile(np.arange(m), I.shape[0])
+                    tt = score(trial)["total"].reshape(I.shape[0], m)
+                    best = tt.argmax(axis=1)
+                    cur = tt[np.arange(I.shape[0]), I[:, d]]
+                    better = tt[np.arange(I.shape[0]), best] > cur + 1e-9
+                    if better.any():
+                        I[better, d] = best[better]
+                        changed = True
+                if not changed:
+                    break
+            return I
+
+        I = np.unique(np.concatenate([sweeps(I), I_beam]), axis=0)
         t = score(I)["total"]
         n_ok = int((t > -1e11).sum())
+        if n_ok == 0 and not s.show_severe:
+            # every scheme still has an impossible H...H contact. Often it can only be removed by changing
+            # several neighbouring donors together (W25A turning to W7 + W15 needs W7 and W15 to turn as
+            # well), which single-donor sweeps never try: force each option of every donor in a remaining
+            # clash in the best schemes, then sweep again from each of these starts
+            top = I[np.argsort(-t)[:10]]
+            starts = []
+            for row in top:
+                bad = {d for d in range(nd) if ssev[d][row[d]] > 0}
+                for a, b, mb, _hhp, sevp, _r, _m in pairs_c:
+                    if sevp is not None and sevp[row[a] * mb + row[b]] > 0:
+                        bad |= {a, b}
+                for d in bad:
+                    rep = np.repeat(row[None, :], dims[d], axis=0)
+                    rep[:, d] = np.arange(dims[d])
+                    starts.append(rep)
+            if starts:
+                J = np.unique(np.concatenate(starts), axis=0)
+                if len(J) > 4000:
+                    J = J[np.argpartition(-score(J)["total"], 3999)[:4000]]
+                I = np.unique(np.concatenate([I, sweeps(J)]), axis=0)
+                t = score(I)["total"]
+                n_ok = int((t > -1e11).sum())
         if n_ok < W:
             # the sweeps often make many beam rows converge on the same few schemes: fill the list with
             # single-donor variations of the best ones (useful alternatives to browse / compare)
@@ -3522,7 +3644,7 @@ def consolidate_schemes(st, res):
         hit = index.get(key)
         if hit is not None:
             hit["equiv"] = hit.get("equiv", 1) + 1
-            if abs(hit["total"] - sc["total"]) >= 0.02:
+            if abs(hit["total"] - sc["total"]) >= 0.02 / sc.get("n_donor", 1.0):     # (scores may be per donor)
                 hit["variants"] = hit.get("variants", 0) + 1
             continue
         sc = dict(sc)
@@ -3603,6 +3725,164 @@ def penalised_donors(st, bv, hs, s, params):
             if not h.located:
                 out.add(h.donor)
     return out
+
+
+# ============================================================================
+# Strip & re-search: keep the well-fitting part of a scheme as located H and search the rest again.
+# ============================================================================
+
+def scheme_site_fit(st, bv, hs, s, params):
+    """BV fit of every anion site for the H set hs: [{"i", "totF", "cF", "devF", "totG", "cG", "devG"}]
+    (F&I sums exclude the site's own O-H bonds and aim at |V| - n(H); GRG sums include them and aim at |V|)."""
+    r = bv_with_h(st, bv, hs, s, params)
+    out = []
+    for i in range(len(st.atoms)):
+        if not r["anion"][i]:
+            continue
+        out.append({"i": i, "totF": float(r["totF"][i]), "cF": float(r["cF"][i]), "devF": float(r["devF"][i]),
+                    "totG": float(r["totG"][i]), "cG": float(r["cG"][i]), "devG": float(r["devG"][i])})
+    return out
+
+
+def misfit_sites(fit, band, how="fi"):
+    """Sites of scheme_site_fit outside +-band: how = 'fi' (F&I), 'grg' or 'either'."""
+    out = set()
+    for f in fit:
+        bad_f = abs(f["devF"]) > band
+        bad_g = abs(f["devG"]) > band
+        if (how == "fi" and bad_f) or (how == "grg" and bad_g) or (how == "either" and (bad_f or bad_g)):
+            out.add(f["i"])
+    return out
+
+
+def strip_plan(st, hs, sites, whole_donor=True):
+    """{id(h): reason} for the hypothetical H of hs to strip around the chosen sites: the H of a chosen donor and
+    the H that donate to a chosen acceptor (whole_donor: then every H of those donors). H generated by a donor's
+    own site symmetry go together. In a partial structure the H kept there (located atoms added from the source
+    scheme) can be stripped too."""
+    kept = getattr(st, "partial_h", None) or {}
+    hyp = [h for h in hs if h.primary and (not h.located or h.located in kept)]
+    lab = lambda i: st.atoms[i].label
+    out = {}
+    for h in hyp:
+        if h.donor in sites:
+            out[id(h)] = "on %s" % lab(h.donor)
+        elif h.cand is not None and h.cand.acceptor in sites:
+            out[id(h)] = "H-bond to %s" % lab(h.cand.acceptor)
+    if whole_donor:
+        donors = {h.donor for h in hyp if id(h) in out}
+        for h in hyp:
+            if h.donor in donors and id(h) not in out:
+                out[id(h)] = "same donor (%s)" % lab(h.donor)
+    for k, (rep, _R) in h_site_images(st, hyp).items():        # symmetry images: stripped with their partner
+        if k in out and id(rep) not in out:
+            out[id(rep)] = out[k]
+        elif id(rep) in out and k not in out:
+            out[k] = out[id(rep)]
+    return out
+
+
+def partial_structure(st, hs, strip_ids, tag, drop_cif_h=False, note=""):
+    """Copy of st in which the hypothetical H of hs that are NOT in strip_ids are atoms (located H, each pinned
+    to its H-bond acceptor), so that a new search only places the stripped ones. drop_cif_h: the CIF's own H
+    are left out (the source analysis ignored them). Returns the new structure; st2.partial_map maps st's site
+    indices to st2's, st2.partial_h = {label: (old H info)} of the H added here."""
+    import copy
+    hyp = [h for h in hs if not h.located and h.primary]
+    labels = label_hydrogens(st, hs)
+    imgs = h_site_images(st, hyp)                        # generated by the donor's site symmetry: not atoms
+    ordered = {id(r) for r, _ in imgs.values()}
+    keep = [h for h in hyp if id(h) not in strip_ids and id(h) not in imgs]
+    idx, atoms, dropped = {}, [], []
+    for k, a in enumerate(st.atoms):
+        if drop_cif_h and a.el == "H":
+            dropped.append(a.label)
+            continue
+        b = Atom(a.label, a.el, list(a.f), a.occ, a.uiso, a.asm, a.grp)
+        b.occ_cif = a.occ_cif
+        idx[k] = len(atoms)
+        atoms.append(b)
+    pins = {lab_: (idx[j], v) for lab_, (j, v) in (getattr(st, "h_pins", None) or {}).items() if j in idx}
+    added = {}
+    for h in sorted(keep, key=lambda x: labels[id(x)]):
+        D = st.atoms[h.donor]
+        occ = D.occ if id(h) in ordered else D.occ / h_symmetry_copies(st, h)
+        occ *= getattr(h, "occf", 1.0) or 1.0
+        c = _single_comp(h)
+        a = Atom(labels[id(h)], "H", [float(x) for x in h.frac], occ, 1.5 * D.uiso if D.uiso else 0.05,
+                 "H" if c is not None else ".", str(c + 1) if c is not None else ".")
+        atoms.append(a)
+        if h.cand is not None:
+            pins[a.label] = (idx[h.cand.acceptor], tuple(float(x) for x in h.cand.nb.vec))
+        added[a.label] = {"occf": getattr(h, "occf", 1.0), "comp": getattr(h, "comp", None),
+                          "compw": getattr(h, "compw", None),
+                          "alt": frozenset(idx[j] for j in (getattr(h, "alt", None) or ()) if j in idx),
+                          # its symmetry images on the donor's site (generated by the space group; given back
+                          # with it for the outputs, which then write it as one ordered H)
+                          "images": [_clone_h(x) for x in hyp if imgs.get(id(x), (None,))[0] is h]}
+    st2 = copy.copy(st)
+    st2.atoms = atoms
+    st2._env = {}
+    for attr in ("_mult", "_mixed", "_Minv", "excl", "_alt_sites", "_alt_key", "_hh_red"):
+        if hasattr(st2, attr):
+            setattr(st2, attr, None)
+    st2._disordered = set()
+    st2._nh4_gr = set()
+    st2._occ_base = None                     # set occupancies are already in the atoms
+    st2.sub_spec = None                      # (a subscheme structure: searched normally now)
+    st2.h_pins = pins
+    st2.partial_h = added
+    st2.partial_base = st
+    st2.partial_map = idx
+    st2.partial_drop = bool(dropped)
+    st2.partial_of = st.title
+    st2.partial_note = note
+    st2.tag = tag
+    return st2
+
+
+def partial_export_view(st, hs, with_map=False):
+    """(structure, H list, exact) for writing CIF / SHELXL / BIND from a partial structure: the H that were
+    kept as atoms become hypothetical H of the structure they came from again (repeated back to the original),
+    so the outputs are those of an ordinary scheme. exact = False when the site numbering changed (the CIF's
+    own H were left out), i.e. the analysis' bv arrays no longer match the returned structure.
+    with_map: also {id(h of hs): its H in the returned list}."""
+    import copy
+    exact = True
+    track = {id(h): h for h in hs}
+    while getattr(st, "partial_base", None) is not None:
+        base, idx = st.partial_base, st.partial_map
+        inv = {v: k for k, v in idx.items()}
+        exact = exact and not st.partial_drop
+        out, new_of = [], {}
+        for h in hs:
+            if h.located and h.located in st.partial_h and not h.primary:
+                continue                                 # branch entries of a pinned H: the primary one is enough
+            h2 = _clone_h(h)
+            h2.donor = inv[h.donor]
+            if h.cand is not None:
+                c = copy.copy(h.cand)
+                c.acceptor = inv[h.cand.acceptor]
+                nb = h.cand.nb
+                c.nb = Neighbor(inv[nb.j], nb.d, nb.vec, nb.op, nb.shift)
+                h2.cand = c
+            h2.flex = frozenset(inv[j] for j in (h.flex or ()) if j in inv)
+            h2.alt = frozenset(inv[j] for j in (h.alt or ()) if j in inv)
+            info = st.partial_h.get(h.located) if h.located else None
+            if info is not None:                         # kept here as an atom: hypothetical again
+                h2.located = None
+                h2.conditional, h2.branches, h2.p, h2.primary = False, None, 1.0, True
+                h2.occf = info["occf"]
+                h2.comp, h2.compw = info["comp"], info["compw"]
+                h2.alt = frozenset(inv[j] for j in info["alt"] if j in inv)
+                h2.key = (h2.donor, round(h.vec[0], 2), round(h.vec[1], 2), round(h.vec[2], 2))
+            out.append(h2)
+            new_of[id(h)] = h2
+            if info is not None:
+                out += [_clone_h(x) for x in info.get("images", ())]      # (already in base numbering)
+        st, hs = base, out
+        track = {k: new_of[id(v)] for k, v in track.items() if id(v) in new_of}
+    return (st, hs, exact, track) if with_map else (st, hs, exact)
 
 
 class RefinedScheme:
@@ -3991,10 +4271,15 @@ def write_hypothetical_cif(st, hs, s, drop_cif_h=False, bv=None):
     lines.insert(start + 1, "# %d hypothetical H atom(s) added by HydroGEN (positions not refined against "
                             "diffraction data)" % len(hs))
     opt = getattr(st, "optimized", None)
+    occ_set = getattr(st, "occ_set", None)
+    if opt or occ_set:
+        lines = _rewrite_coordinates(lines, start, tags, opt, occ_set)
     if opt:
-        lines = _rewrite_coordinates(lines, start, tags, opt)
         lines.insert(start + 2, "# atom coordinates OPTIMISED by HydroGEN (bond-valence driven shifts; %s) - not the "
                                 "refined positions" % getattr(st, "opt_note", ""))
+    if occ_set:
+        lines.insert(start + 2, "# site occupancies SET by hand in HydroGEN (not refined): " + "; ".join(
+            "%s %.3f -> %.4f" % (lab, a, b) for lab, (a, b) in occ_set.items()))
     if bv is not None:
         lines = _rewrite_formula(lines, start, st, bv, hs_all)
     path = hypothetical_cif_path(st.source, optimized=bool(opt))
@@ -4006,14 +4291,17 @@ def write_hypothetical_cif(st, hs, s, drop_cif_h=False, bv=None):
 _CIF_TOK = re.compile(r"'[^']*'|\"[^\"]*\"|\S+")
 
 
-def _rewrite_coordinates(lines, start, tags, opt):
-    """Replace _atom_site_fract_x/y/z of the sites in opt {label: (old, new)} in the atom_site loop of the
-    data block starting at line `start` (rows are rewritten with single spaces)."""
+def _rewrite_coordinates(lines, start, tags, opt, occ=None):
+    """Replace _atom_site_fract_x/y/z of the sites in opt {label: (old, new)} - and _atom_site_occupancy of
+    those in occ {label: (old, new)} - in the atom_site loop of the data block starting at line `start` (rows
+    are rewritten with single spaces)."""
     def first(l):
         t = l.split()
         return t[0].lower() if t else ""
+    opt, occ = opt or {}, occ or {}
     ix = [tags.index("_atom_site_fract_" + c) for c in "xyz"]
     il = tags.index("_atom_site_label")
+    io = tags.index("_atom_site_occupancy") if "_atom_site_occupancy" in tags else None
     k, n = start + 1, len(lines)
     while k < n:
         if first(lines[k]) == "loop_":
@@ -4031,10 +4319,13 @@ def _rewrite_coordinates(lines, start, tags, opt):
                     if t.startswith("_") or first(lines[q]) == "loop_" or first(lines[q]).startswith(("data_", "save_")):
                         break
                     tok = _CIF_TOK.findall(lines[q])
-                    if len(tok) == len(tags) and tok[il] in opt:
-                        new = opt[tok[il]][1]
-                        for c, j in enumerate(ix):
-                            tok[j] = "%.6f" % new[c]
+                    if len(tok) == len(tags) and (tok[il] in opt or (io is not None and tok[il] in occ)):
+                        if tok[il] in opt:
+                            new = opt[tok[il]][1]
+                            for c, j in enumerate(ix):
+                                tok[j] = "%.6f" % new[c]
+                        if io is not None and tok[il] in occ:
+                            tok[io] = "%.4f" % occ[tok[il]][1]
                         lines[q] = " ".join(tok)
                     q += 1
                 return lines
@@ -4560,10 +4851,197 @@ def shelx_export(st, hs, s, res_text=None, drop_cif_h=False):
     return out
 
 
-def shelx_output_paths(source, optimized=False):
+def _sym_apply(op, f):
+    R, t = op
+    return np.array(R, dtype=float) @ np.array(f, dtype=float) + np.array(t, dtype=float)
+
+
+def _sym_inverse(op):
+    R, t = np.array(op[0], dtype=float), np.array(op[1], dtype=float)
+    Ri = np.round(np.linalg.inv(R))
+    return Ri, -Ri @ t
+
+
+def _pos_key(p):
+    return tuple(round(float(x), 3) + 0.0 for x in p)
+
+
+def _eqiv_text(op):
+    R, t = op
+    return format_symop(np.round(np.array(R, dtype=float)).tolist(), [float(x) for x in t], (0, 0, 0)).replace(",", ", ")
+
+
+def _res_continued(lines, k):
+    """Index of the last line of the instruction starting at line k ('=' continuation lines)."""
+    while lines[k].rstrip().endswith("=") and k + 1 < len(lines):
+        k += 1
+    return k
+
+
+def shelx_bind(st, hs, res_text=None):
+    """SHELXL BIND instructions (with the EQIV they need) for the donor...acceptor pairs of the H-bonds in `hs`.
+
+    SHELXL quirk: the FIRST atom of BIND must be in the asymmetric unit (no symmetry suffix); only the
+    second may carry _$n. The donor is always the asymmetric-unit atom here, so each pair is written as
+    'BIND donor acceptor_$n'.
+    Existing EQIV in `res_text` are never renumbered or redefined (HTAB / DFIX / BIND may reference them):
+    an existing EQIV that puts the acceptor at the same position is reused, new ones are numbered after the
+    highest $n already used. Pairs equivalent by symmetry (incl. the reversed pair and the site symmetry
+    of either atom) are written once, and pairs already BIND-ed in `res_text` are skipped.
+    Returns {'text', 'ins' (None without a .res), 'eqiv' (new lines), 'bind' (new lines), 'warnings'}."""
+    atoms = st.atoms
+    lab_ix = {a.label.upper(): i for i, a in enumerate(atoms)}
+    ident = (np.eye(3), np.zeros(3))
+    stab = {}
+
+    def stabs(i):
+        if i not in stab:
+            stab[i] = [ident] + site_stabilizer(st, i)
+        return stab[i]
+
+    def canon(i, j, g):
+        """Canonical key of the contact {atom i at x,y,z ; atom j at g}."""
+        gi = _sym_inverse(g)
+        ks = [(i, j, _pos_key(_sym_apply(h, _sym_apply(g, atoms[j].f)))) for h in stabs(i)]
+        ks += [(j, i, _pos_key(_sym_apply(h, _sym_apply(gi, atoms[i].f)))) for h in stabs(j)]
+        return min(ks)
+
+    warnings = []
+    res_lines = res_text.splitlines() if res_text else None
+    res_atoms = _res_labels(res_text) if res_text else set()
+
+    # ---- existing EQIV ($n -> op) and BIND in the .res
+    eqivs, used_n, existing_bind, last_eqiv = [], set(), set(), None
+    for k, l in enumerate(res_lines or []):
+        t = l.split()
+        if not t:
+            continue
+        cmd = t[0].upper()
+        if cmd == "EQIV" and len(t) >= 3:
+            full = l
+            kk = k
+            while full.rstrip().endswith("=") and kk + 1 < len(res_lines):
+                kk += 1
+                full = full.rstrip()[:-1] + " " + res_lines[kk]
+            m = re.match(r"^\s*EQIV\s+\$(\d+)\s+(.+?)\s*$", full, re.I)
+            if m:
+                n = int(m.group(1))
+                used_n.add(n)
+                last_eqiv = _res_continued(res_lines, k)
+                try:
+                    R, tt = parse_symop(m.group(2).split("!")[0])
+                    eqivs.append((n, (np.array(R, dtype=float), np.array(tt, dtype=float)), True))
+                except (ValueError, ZeroDivisionError):
+                    warnings.append("Could not read existing 'EQIV $%d %s' - not reused (its number stays "
+                                    "reserved)." % (n, m.group(2)))
+    eq_op = {n: op for n, op, _ in eqivs}
+    for l in res_lines or []:
+        t = l.split()
+        if len(t) >= 3 and t[0].upper() == "BIND":
+            a, b = t[1], t[2]
+            if "_$" in a.upper() or a.upper() not in lab_ix:
+                continue
+            m = re.match(r"^([^_]+)(?:_\$(\d+))?$", b, re.I)
+            if not m or m.group(1).upper() not in lab_ix:
+                continue
+            g = eq_op.get(int(m.group(2))) if m.group(2) else ident
+            if g is not None:
+                existing_bind.add(canon(lab_ix[a.upper()], lab_ix[m.group(1).upper()], g))
+
+    # ---- donor...acceptor pairs of the scheme
+    pairs, seen, n_dup, n_old = [], set(), 0, 0
+    for h in hs:
+        c = getattr(h, "cand", None)
+        if c is None or getattr(c, "nb", None) is None:
+            continue
+        i, j, nb = h.donor, c.acceptor, c.nb
+        R, t0 = st.symops[nb.op]
+        g = (np.array(R, dtype=float), np.array(t0, dtype=float) + np.array(nb.shift, dtype=float))
+        key = canon(i, j, g)
+        if key in seen:
+            n_dup += 1
+            continue
+        seen.add(key)
+        if key in existing_bind:
+            n_old += 1
+            continue
+        # among the equivalent descriptions with the donor first, prefer one with no symmetry at all
+        target = _sym_apply(g, atoms[j].f)
+        for hh in stabs(i):
+            p = _sym_apply(hh, target)
+            if np.allclose(p, atoms[j].f, atol=1e-3):
+                g = ident
+                break
+        pairs.append((i, j, g, h))
+
+    # ---- EQIV: reuse an existing / already-created one that puts the acceptor at the same position
+    new_eq, bind, info = [], [], []
+    next_n = max(used_n) + 1 if used_n else 1
+    for i, j, g, h in pairs:
+        dlab, alab = atoms[i].label, atoms[j].label
+        tgt = _sym_apply(g, atoms[j].f)
+        if np.allclose(tgt, atoms[j].f, atol=1e-3):
+            suffix = ""
+        else:
+            alts = [_sym_apply(hh, tgt) for hh in stabs(i)]     # same contact through the donor's site symmetry
+            n = next((n for n, op, _ in eqivs
+                      if any(np.allclose(_sym_apply(op, atoms[j].f), p, atol=1e-3) for p in alts)), None)
+            if n is None:
+                n = next_n
+                next_n += 1
+                eqivs.append((n, g, False))
+                new_eq.append("EQIV $%d %s" % (n, _eqiv_text(g)))
+            suffix = "_$%d" % n
+        d_da = float(np.linalg.norm(st.M @ (tgt - np.array(atoms[i].f, dtype=float))))
+        bind.append("BIND %s %s%s" % (dlab, alab, suffix))
+        info.append("REM   %-18s D...A %.3f A (%s)" % (bind[-1][5:], d_da, "located H %s" % h.located
+                                                       if getattr(h, "located", None) else "hypothetical H"))
+
+    for lab in sorted({atoms[i].label for i, j, _, _ in pairs} | {atoms[j].label for i, j, _, _ in pairs}):
+        if len(lab) > 4:
+            warnings.append("Label %s is longer than 4 characters (SHELXL limit) - rename it in the BIND lines."
+                            % lab)
+        elif res_text and lab.upper() not in res_atoms:
+            warnings.append("Atom %s is not in the .res - check its SHELXL name." % lab)
+    reused = sorted({int(re.search(r"_\$(\d+)", b).group(1)) for b in bind if "_$" in b} & used_n)
+    head = ["REM HydroGEN: BIND for %d donor...acceptor pair(s) of %s" % (len(bind), st.name),
+            "REM First BIND atom = donor in the asymmetric unit; the acceptor may be a symmetry image (_$n)."]
+    if res_lines is not None:
+        head.append("REM EQIV in the .res: %s; reused: %s; new: %d (numbered from $%d)." % (
+            ", ".join("$%d" % n for n in sorted(used_n)) or "none",
+            ", ".join("$%d" % n for n in reused) or "none", len(new_eq),
+            (max(used_n) + 1) if used_n else 1))
+    else:
+        head.append("REM No .res loaded: EQIV numbered from $1 - load your .res so existing EQIV are not clashed with.")
+    if n_dup:
+        head.append("REM %d pair(s) symmetry-equivalent to another one were not repeated." % n_dup)
+    if n_old:
+        head.append("REM %d pair(s) already have a BIND in the .res and were skipped." % n_old)
+    head += info
+    out = {"text": "\n".join(head + [""] + new_eq + bind), "ins": None, "eqiv": new_eq, "bind": bind,
+           "warnings": warnings}
+    if not res_lines or not bind:
+        return out
+
+    # ---- .ins: new EQIV after the last existing EQIV (else before the first restraint / WGHT / FVAR / atom),
+    # BIND straight after them - every EQIV is defined before it is used.
+    lines = list(res_lines)
+    if last_eqiv is not None:
+        at = last_eqiv + 1
+    else:
+        stops = RESTRAINT_CMDS | {"WGHT", "FVAR", "EQIV"}
+        at = next((k for k, l in enumerate(lines) if (l.split()[:1] and l.split()[0].upper() in stops)
+                   or _res_atom(l)), len(lines))
+    lines[at:at] = ["REM HydroGEN H-bond BIND"] + new_eq + bind
+    lines.insert(1, "REM HydroGEN: BIND added for the donor...acceptor pairs of the H-bond scheme")
+    out["ins"] = "\n".join(lines) + "\n"
+    return out
+
+
+def shelx_output_paths(source, optimized=False, tag="HydroGEN"):
     """(<name>_HydroGEN.ins, .hkl) - <name>_optimized_HydroGEN for optimised coordinates - numbered
     _HydroGEN1, 2 ... so earlier files are never overwritten."""
-    base = os.path.splitext(source)[0] + ("_optimized_HydroGEN" if optimized else "_HydroGEN")
+    base = os.path.splitext(source)[0] + ("_optimized_" if optimized else "_") + tag
     stem, n = base, 1
     while os.path.exists(stem + ".ins") or os.path.exists(stem + ".hkl"):
         stem = "%s%d" % (base, n)
@@ -5049,6 +5527,51 @@ def _optimize_structure(st, bv, s, movable, radius, sigma, w_move, steep, max_ev
             "radius": radius}
 
 
+IDEAL_OCCUPANCIES = (0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0)
+
+
+def ideal_occupancy(x):
+    """The nearest common fraction (0, 1/4, 1/3, 1/2, 2/3, 3/4 or 1) to occupancy x (0: the site is left out)."""
+    return min(IDEAL_OCCUPANCIES, key=lambda f: abs(f - x))
+
+
+def with_occupancies(st, occ):
+    """Copy of structure st with hand-set site occupancies {site: occupancy} (the analysis uses these; the
+    CIF's values stay in atom.occ_cif). st2.occ_set = {label: (before, after)}; st2._occ_base = the structure
+    as loaded, which further changes start from. Coordinates and symmetry are shared."""
+    import copy
+    base = getattr(st, "_occ_base", None) or st
+    occ = dict(occ)
+    zero = {i for i, v in occ.items() if v <= 1e-9}
+    riding = {}
+    if zero:                                   # H atoms riding on a site set to 0 leave with it
+        env1 = base.environment(1.3)
+        for k, a in enumerate(base.atoms):
+            if a.el != "H" or k in occ:
+                continue
+            heavy = [nb for nb in env1[k] if base.atoms[nb.j].el != "H"]
+            if heavy and heavy[0].j in zero:
+                occ[k] = 0.0
+                riding[a.label] = base.atoms[heavy[0].j].label
+    st2 = copy.copy(base)
+    st2.atoms = []
+    for i, a in enumerate(base.atoms):
+        b = Atom(a.label, a.el, list(a.f), float(occ[i]) if i in occ else a.occ, a.uiso, a.asm, a.grp)
+        b.occ_cif = a.occ_cif
+        st2.atoms.append(b)
+    # neighbour lists depend on the coordinates only - unless a site is left out (occupancy 0)
+    st2._env = {} if zero else base._env
+    st2.occ_riding = riding
+    for attr in ("_mult", "_mixed", "excl", "_alt_sites", "_alt_key", "_hh_red"):
+        if hasattr(st2, attr):
+            setattr(st2, attr, None)
+    st2._disordered = set()
+    st2._nh4_gr = set()
+    st2._occ_base = base
+    st2.occ_set = {base.atoms[i].label: (base.atoms[i].occ, float(v)) for i, v in sorted(occ.items())}
+    return st2
+
+
 def optimized_structure(st, new_f, note=""):
     """Copy of structure st with the given fractional coordinates {site: (x, y, z)}; remembers the
     changes (st2.optimized = {label: (old, new)}) so outputs can say so."""
@@ -5093,7 +5616,7 @@ class P1Cell:
         self.M, self.Mi = st.M, np.linalg.inv(st.M)
         self.copies, self.by_site = [], {}
         for i, a in enumerate(st.atoms):
-            if a.el == "H":
+            if a.el == "H" or is_absent(a):           # occupancy 0: not in the cell
                 continue
             f = np.array(a.f, dtype=float)
             f0 = f % 1.0
@@ -5267,8 +5790,27 @@ def find_subschemes(st, bv, hs, s, progress=None):
                 w.append(vac)
         tot = sum(w) or 1.0
         components.append(list(zip(mis, [x / tot for x in w])))
-    if not components:
-        return {"cell": cell, "groups": [], "n_conf": 0, "sampled": False,
+    # partial-H donors: partial hydroxyls (H fraction x) and acceptor-class sites whose one located H is partly
+    # occupied (e.g. a hypothetical CIF written with a partial OH). In an ordered cell each copy carries its H
+    # or not: how many copies do (and which) is part of the configuration - see oh_variants
+    hrole = getattr(bv, "hrole", {}) or {}
+    lab_ix = {a.label: k for k, a in enumerate(st.atoms)}
+    pfrac, ref_extra = {}, 0.0
+    for i in cell.by_site:
+        if hrole.get(i) or bv.roles[i] != "anion":
+            continue
+        if bv.cls[i] == CLASS_POH:
+            pfrac[i] = min(1.0, max(0.0, float((getattr(bv, "poh_x", None) or {}).get(i, 0.5))))
+        elif bv.cls[i] not in DONOR_CLASSES:
+            locs = [lab_ix[h.located] for h in hs if h.primary and h.located and h.donor == i and h.located in lab_ix]
+            occ_d = st.atoms[i].occ
+            if len(locs) == 1 and occ_d > 0 and st.atoms[locs[0]].occ < occ_d - 0.02:
+                pfrac[i] = st.atoms[locs[0]].occ / occ_d
+                ref_extra += st.atoms[locs[0]].occ * position_multiplicity(st, st.atoms[locs[0]].f)
+    mode = getattr(s, "sub_h_mode", "charge")
+    ref_h = class_h_per_cell(st, bv) + ref_extra          # H of the Bond valence tab's model, per cell
+    if not components and not pfrac:
+        return {"cell": cell, "groups": [], "n_conf": 0, "sampled": False, "ref_h": ref_h, "h_mode": mode,
                 "note": "No disorder that changes the H-bond network (no alternative or partly vacant positions; "
                         "cations sharing a position count as one) - no subschemes."}
     n_all = 1
@@ -5334,12 +5876,67 @@ def find_subschemes(st, bv, hs, s, progress=None):
     def need(i):
         if hrole.get(i):
             return 0
+        if i in pfrac:
+            return None                      # partial hydroxyl: with or without its H (chosen in oh_variants)
         c = bv.cls[i]
-        if c == CLASS_POH:
-            return None                      # partial hydroxyl: with or without its H
         if c in DONOR_CLASSES:
             return H_PER_CLASS[c]
         return sum(1 for h in hs if h.primary and h.located and h.donor == i)
+
+    site_recs = {cell.copies[r["donor"]][0] for r in recs}
+    rng_oh = np.random.default_rng(777)
+    budget = max(12, SUB_MAX_CONFIGS // max(1, min(n_all, SUB_MAX_CONFIGS)))
+
+    def oh_variants(pres_part, part_best, fixed_h, q0):
+        """[(copies carrying their partial-OH H, weight share, number of them)] for one arrangement. The number
+        per site ranges over floor/ceil(x x copies present) +-1. mode 'formula': the totals whose cell H is within
+        +-1 of the model's (ref_h) - else the closest; mode 'charge': the totals that bring the ordered cell
+        closest to neutral. Weights: binomial in x, shared equally by the copies chosen (sampled when many)."""
+        if not pres_part:
+            return [(frozenset(), 1.0, 0)]
+        sites = sorted(pres_part)
+        cand, ranges = {}, {}
+        for i in sites:
+            cps = sorted(pres_part[i])
+            cand[i] = [c for c in cps if part_best.get(c) is not None] if i in site_recs else cps
+            m = pfrac[i] * len(cps)
+            lo, hi = max(0, int(math.floor(m)) - 1), min(len(cand[i]), int(math.ceil(m)) + 1)
+            ranges[i] = list(range(lo, hi + 1)) if lo <= hi else [len(cand[i])]
+        tuples = list(product(*[ranges[i] for i in sites]))
+        if mode == "formula":
+            dev = {t: abs(fixed_h + sum(t) - ref_h) for t in tuples}
+            ok = [t for t in tuples if dev[t] <= 1.0 + 1e-6]
+        else:
+            dev = {t: abs(q0 + fixed_h + sum(t)) for t in tuples}
+            ok = []
+        if not ok:
+            best = min(dev.values())
+            ok = [t for t in tuples if dev[t] <= best + 1e-6]
+
+        def pmf(i, k):
+            n, x = len(pres_part[i]), pfrac[i]
+            return math.comb(n, k) * x ** k * (1.0 - x) ** (n - k)
+        wt = {t: float(np.prod([pmf(i, k) for i, k in zip(sites, t)])) for t in ok}
+        tot = sum(wt.values())
+        if tot <= 0:
+            wt, tot = {t: 1.0 for t in ok}, float(len(ok))
+        out = []
+        per_t = max(4, budget // max(1, len(ok)))
+        for t in ok:
+            n_sub = int(np.prod([math.comb(len(cand[i]), k) for i, k in zip(sites, t)]))
+            if n_sub <= per_t:
+                subs = [frozenset().union(*[set(x) for x in combo_])
+                        for combo_ in product(*[combinations(cand[i], k) for i, k in zip(sites, t)])]
+            else:                                        # too many: a random sample of them
+                seen_s = set()
+                for _ in range(per_t * 10):
+                    seen_s.add(frozenset().union(*[set(rng_oh.choice(cand[i], k, replace=False).tolist()) if k else set()
+                                                   for i, k in zip(sites, t)]))
+                    if len(seen_s) >= per_t:
+                        break
+                subs = sorted(seen_s, key=sorted)
+            out += [(sub, wt[t] / tot / max(1, n_sub), sum(t)) for sub in subs]
+        return out
 
     varying = set().union(*[set().union(*[m for m, _w in c]) for c in components]) if components else set()
     roles = bv.roles
@@ -5354,11 +5951,16 @@ def find_subschemes(st, bv, hs, s, progress=None):
         for m, w in combo:
             present |= m
             weight *= w
-        chosen, reasons = [], []
+        chosen, reasons_fixed = [], []
+        pres_part, part_best = {}, {}
+        q0 = 0.0                                  # charge of the atoms present (H not included)
         for cd in sorted(present):
             i = cell.copies[cd][0]
             if st.atoms[i].el == "H":
                 continue
+            v = bv.valence[i]
+            if v is not None and roles[i] in ("cation", "anion"):
+                q0 += v
             lst = by_donor.get(cd, [])
             n = need(i)
             if n == 0 and not lst:
@@ -5371,39 +5973,59 @@ def find_subschemes(st, bv, hs, s, progress=None):
             for r in hyp:
                 if all(np.linalg.norm(r["vec"] - q["vec"]) > 0.35 for q in kept + loc):
                     kept.append(r)
+            if i in pfrac:                        # partial-OH copy: its H only if chosen (below)
+                pres_part.setdefault(i, []).append(cd)
+                part_best[cd] = (loc + kept)[0] if loc + kept else None
+                continue
             room = (1 if n is None else n) - len(loc)
             kept = kept[:max(0, room)]
             if n is not None and len(loc) + len(kept) < n:
-                reasons.append("%s lacks %d H (its acceptor is absent here, no occupied alternative can take the "
-                               "H-bond)" % (cell.label(cd), n - len(loc) - len(kept)))
+                reasons_fixed.append("%s lacks %d H (its acceptor is absent here, no occupied alternative can take "
+                                     "the H-bond)" % (cell.label(cd), n - len(loc) - len(kept)))
             chosen += loc + kept
-        # clashes of the chosen H with the atoms present and with each other
-        ks = {r["k"] for r in chosen}
-        for r in chosen:
-            for c, d in r["clash"]:
-                if c in present:
-                    reasons.append("H on %s %.2f Å from %s" % (cell.label(r["donor"]), d, cell.label(c)))
-            for k2, d in hh.get(r["k"], ()):
-                if k2 in ks:
-                    reasons.append("H···H %.2f Å (%s / %s)" % (d, cell.label(r["donor"]),
-                                                               cell.label(recs[k2]["donor"])))
         var = sorted(present & varying)
-        key = min(tuple(sorted(perm[c] for c in var)) for perm in cell.perms)
         cnt = {}
         for c in var:
             lab = st.atoms[cell.copies[c][0]].label
             cnt[lab] = cnt.get(lab, 0) + 1
-        desc = ", ".join("%s%s" % (k, " ×%d" % v if v > 1 else "") for k, v in sorted(cnt.items()))
-        moved = sorted({"%s→%s" % (cell.label(r["donor"]), cell.label(r["acc"])) for r in chosen if "alt_of" in r})
-        conf = {"present": frozenset(present), "hrecs": chosen, "weight": weight, "desc": desc,
-                "reasons": sorted(set(reasons)), "moved": moved}
-        g = index.get(key)
-        if g is None:
-            g = {"key": key, "members": [], "weight": 0.0, "valid": not reasons, "reasons": conf["reasons"]}
-            index[key] = g
-            groups.append(g)
-        g["members"].append(conf)
-        g["weight"] += weight
+        desc0 = ", ".join("%s%s" % (k, " ×%d" % v if v > 1 else "") for k, v in sorted(cnt.items()))
+        fixed_h = len(chosen)
+        for oh, w_oh, n_oh in oh_variants(pres_part, part_best, fixed_h, q0):
+            chosen2 = chosen + [part_best[c] for c in sorted(oh) if part_best.get(c) is not None]
+            reasons = list(reasons_fixed)
+            # (a chosen copy with no H record is searched for its H when the arrangement is searched anew)
+            # clashes of the chosen H with the atoms present and with each other
+            ks = {r["k"] for r in chosen2}
+            for r in chosen2:
+                for c, d in r["clash"]:
+                    if c in present:
+                        reasons.append("H on %s %.2f Å from %s" % (cell.label(r["donor"]), d, cell.label(c)))
+                for k2, d in hh.get(r["k"], ()):
+                    if k2 in ks:
+                        reasons.append("H···H %.2f Å (%s / %s)" % (d, cell.label(r["donor"]),
+                                                                   cell.label(recs[k2]["donor"])))
+            key = min((tuple(sorted(perm[c] for c in var)), tuple(sorted(perm[c] for c in oh)))
+                      for perm in cell.perms)
+            desc = desc0
+            if pres_part:
+                labs = sorted((cell.label(c) for c in oh), key=lambda x: (len(x), x))
+                desc += ("; " if desc else "") + ("OH: " + ", ".join(labs) if 0 < len(labs) <= 6 else
+                                                  "OH: %d" % len(labs) if labs else "no OH")
+                q = q0 + fixed_h + n_oh
+                if abs(q) > 0.01:
+                    desc += " [cell charge %+.2f]" % q
+            moved = sorted({"%s→%s" % (cell.label(r["donor"]), cell.label(r["acc"])) for r in chosen2
+                            if "alt_of" in r})
+            conf = {"present": frozenset(present), "hrecs": chosen2, "weight": weight * w_oh, "desc": desc,
+                    "reasons": sorted(set(reasons)), "moved": moved, "oh": frozenset(oh),
+                    "partial": frozenset(c for lst_ in pres_part.values() for c in lst_)}
+            g = index.get(key)
+            if g is None:
+                g = {"key": key, "members": [], "weight": 0.0, "valid": not reasons, "reasons": conf["reasons"]}
+                index[key] = g
+                groups.append(g)
+            g["members"].append(conf)
+            g["weight"] += weight * w_oh
     groups.sort(key=lambda g: (not g["valid"], -g["weight"]))
     for g in groups:
         g["members"].sort(key=lambda m: -m["weight"])
@@ -5411,7 +6033,13 @@ def find_subschemes(st, bv, hs, s, progress=None):
     note = ("%s configuration(s) of the disordered positions%s; %d symmetry-distinct, %d of them valid networks."
             % ("{:,}".format(n_conf), " (randomly sampled from %s)" % "{:,}".format(n_all) if sampled else "",
                len(groups), nv))
-    return {"cell": cell, "groups": groups, "note": note, "n_conf": n_conf, "sampled": sampled}
+    if pfrac:
+        note += (" Partial OH (%s): the number of copies with their H is %s; which ones is part of each "
+                 "arrangement." % (", ".join("%s x = %.3f" % (st.atoms[i].label, x) for i, x in sorted(pfrac.items())),
+                                   "chosen so the P1 cell's H stays within ±1 of the model's %.2f" % ref_h
+                                   if mode == "formula" else "chosen to bring each ordered cell closest to neutral"))
+    return {"cell": cell, "groups": groups, "note": note, "n_conf": n_conf, "sampled": sampled, "ref_h": ref_h,
+            "h_mode": mode}
 
 
 def subscheme_structure(st, bv, cell, conf, number, hs_parent_located=True):
@@ -5446,7 +6074,7 @@ def subscheme_structure(st, bv, cell, conf, number, hs_parent_located=True):
     st2.spacegroup = "P 1"
     st2._env = {}
     for attr in ("_mult", "_mixed", "_Minv", "excl", "_alt_sites", "_alt_key", "optimized", "opt_note",
-                 "sub_subs"):
+                 "sub_subs", "_occ_base", "occ_set"):
         if hasattr(st2, attr):
             setattr(st2, attr, None)
     st2._disordered = set()
@@ -5462,11 +6090,14 @@ def subscheme_structure(st, bv, cell, conf, number, hs_parent_located=True):
     st2.sub_moved = list(conf.get("moved", []))
     st2.sub_units = len(cell.ops)          # asymmetric units in the P1 cell (scores per unit = P1 / this)
     fc, fv, fr = {}, {}, {}
+    oh, partial = conf.get("oh"), conf.get("partial") or frozenset()
     for c, k in idx.items():
         i = cell.copies[c][0]
         if bv.roles[i] == "anion" and bv.cls[i]:
             cls = bv.cls[i]
-            if cls == CLASS_POH:
+            if oh is not None and (cls == CLASS_POH or c in partial):
+                cls = CLASS_OH if c in oh else (CLASS_PROBABLE if cls == CLASS_POH else cls)
+            elif cls == CLASS_POH:
                 cls = CLASS_OH if with_h.get(c) else CLASS_PROBABLE
             fc[k] = cls
             if getattr(bv, "hrole", {}).get(i):
@@ -5711,7 +6342,7 @@ def research_subschemes(st, bv, s, params, sub, top=3, max_conf=40, progress=Non
             continue
         picked = []                              # distinct networks (equal scores = symmetry-equivalent copies)
         for r, sc in enumerate(res.schemes):
-            if all(abs(sc["total"] - res.schemes[q]["total"]) > 0.01 for q in picked):
+            if all(abs(sc["total"] - res.schemes[q]["total"]) > 0.01 / sc.get("n_donor", 1.0) for q in picked):
                 picked.append(r)
             if len(picked) >= top:
                 break
@@ -5783,13 +6414,19 @@ def subscheme_composition(st1, hs1):
     return out
 
 
+def h_stoichiometry_ok(ref_cell, sub_cell, tol=1.0):
+    """H of a subscheme's P1 cell within +-tol H atoms (per whole cell) of the reference cell."""
+    return abs(sub_cell.get("H", 0.0) - ref_cell.get("H", 0.0)) <= tol + 1e-6
+
+
 def composition_check(ref_cell, sub_cell, z):
-    """(ok, text): every element within 1 atom per formula unit (z atoms per cell) of the reference cell."""
+    """(ok, text): every element within 1 atom per formula unit (z atoms per cell) of the reference cell;
+    H within +-1 atom per whole P1 cell."""
     diffs = []
     ok = True
     for e in sorted(set(ref_cell) | set(sub_cell)):
         d = sub_cell.get(e, 0.0) - ref_cell.get(e, 0.0)
-        if abs(d) > z + 1e-6:
+        if abs(d) > (1.0 if e == "H" else z) + 1e-6:
             ok = False
         if abs(d) > 1e-3:
             diffs.append("%s %+.2f" % (e, d / z))
